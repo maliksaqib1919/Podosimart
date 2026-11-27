@@ -1,0 +1,6 @@
+{
+  "name": "PadosiMart",
+  "description": "AI-powered Zero-Inventory Quick Commerce & Kirana SaaS platform for Tier-2 and Tier-3 neighborhoods in India with 500m walk delivery.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

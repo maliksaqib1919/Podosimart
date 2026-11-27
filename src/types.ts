@@ -1,0 +1,166 @@
+export type StoreId = 'sharma' | 'gupta' | 'patel';
+
+export type ProductCategory =
+  | 'Dairy & Bread'
+  | 'Staples'
+  | 'Snacks & Tea'
+  | 'Daily Needs';
+
+export interface LatLng {
+  lat: number;
+  lng: number;
+}
+
+export interface KiranaStore {
+  id: StoreId;
+  name: string;
+  shortName: string;
+  distanceMeters: number;
+  walkMinutes: number;
+  helperName: string;
+  ownerName: string;
+  address: string;
+  offsetMeters: { north: number; east: number };
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  packSize: string;
+  price: number;
+  category: ProductCategory;
+  emoji: string;
+  aliases: string[];
+}
+
+export type InventoryMap = Record<StoreId, Record<string, boolean>>;
+
+export interface StockOutStats {
+  sellOutCountLast7d: number;
+  avgHoursToSellOut: number;
+  lastSoldOutAt: string;
+}
+
+export type StockOutHistoryMap = Record<StoreId, Record<string, StockOutStats>>;
+
+export interface RestockSuggestion {
+  product: Product;
+  inStockNow: boolean;
+  sellOutCountLast7d: number;
+  avgHoursToSellOut: number;
+  recent24hOrderQty: number;
+  missedReroutedQty24h: number;
+  recommendedQty: number;
+  reason: string;
+}
+
+export interface CartItem {
+  productId: string;
+  quantity: number;
+}
+
+export interface RoutedCartLine {
+  product: Product;
+  quantity: number;
+  lineTotal: number;
+  assignedStore: KiranaStore | null;
+  wasRerouted: boolean;
+  rerouteReason?: string;
+}
+
+export interface ShopRoutingGroup {
+  store: KiranaStore;
+  lines: RoutedCartLine[];
+  subtotal: number;
+}
+
+export type CustomerProfileId = 'verified_ramesh' | 'guest_unverified';
+
+export interface CustomerProfile {
+  id: CustomerProfileId;
+  name: string;
+  label: string;
+  verified: boolean;
+  distanceMeters: number;
+  address: string;
+  phone: string;
+  offsetMeters: { north: number; east: number };
+}
+
+export type PaymentMethod = 'COD' | 'KHATA';
+
+export type OrderStepStatus = 'placed' | 'accepted' | 'walking' | 'delivered';
+
+export interface OrderItemLine {
+  productId: string;
+  name: string;
+  packSize: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
+export interface ShopSplitOrder {
+  storeId: StoreId;
+  storeName: string;
+  helperName: string;
+  distanceMeters: number;
+  items: OrderItemLine[];
+  subtotal: number;
+  status: OrderStepStatus;
+  wasReroutedFromPrimary: boolean;
+}
+
+export interface OrderFeedback {
+  rating: number;
+  comment: string;
+  submittedAt: string;
+}
+
+export interface Order {
+  id: string;
+  createdAt: string;
+  customerProfileId: CustomerProfileId;
+  customerName: string;
+  customerVerified: boolean;
+  customerAddress: string;
+  customerDistanceMeters: number;
+  paymentMethod: PaymentMethod;
+  totalAmount: number;
+  savingsVsDarkStore: number;
+  splits: ShopSplitOrder[];
+  isSplitRouted: boolean;
+  routingSummary: string[];
+  feedback?: OrderFeedback;
+}
+
+export interface KhataCustomer {
+  id: string;
+  name: string;
+  address: string;
+  distanceMeters: number;
+  phone: string;
+  balance: number;
+  lastOrderNote: string;
+  updatedAt: string;
+  storeId: StoreId;
+}
+
+export type AIEngineMode = 'auto' | 'local';
+export type SpeechLang = 'hi-IN' | 'en-IN';
+export type ActiveTab =
+  | 'customer'
+  | 'merchant'
+  | 'economics'
+  | 'settings'
+  | 'about'
+  | 'help';
+
+export interface AppSettings {
+  aiMode: AIEngineMode;
+  speechLang: SpeechLang;
+  voiceAlertsEnabled: boolean;
+  defaultProfileId: CustomerProfileId;
+  autoSplitRouter: boolean;
+  soundEffectsEnabled: boolean;
+}
