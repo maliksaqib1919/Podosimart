@@ -199,6 +199,7 @@ export type SpeechLang = 'en-IN' | 'hi-IN' | 'bn-IN' | 'mr-IN';
 export type AssistantVoiceName = 'Kore' | 'Aoede' | 'Puck' | 'Zephyr' | 'Charon' | 'Fenrir';
 export type ActiveTab =
   | 'customer'
+  | 'orders'
   | 'merchant'
   | 'economics'
   | 'settings'

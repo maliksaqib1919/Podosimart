@@ -127,6 +127,17 @@ input[type="range"].padosi-slider::-moz-range-thumb {
   cursor: pointer;
 }
 
+/* Clean custom Leaflet markers & tooltips for Live Order Tracking */
+.padosi-leaflet-pin,
+.padosi-leaflet-rider {
+  background: transparent;
+  border: none;
+}
+
+.leaflet-container {
+  font-family: var(--font-sans);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

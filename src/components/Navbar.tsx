@@ -7,6 +7,7 @@ import {
   Cpu,
   Globe,
   HelpCircle,
+  History,
   Info,
   Settings,
   ShoppingBag,
@@ -14,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
-import { LANGUAGE_OPTIONS } from '../i18n/translations';
+import { getOrderHistoryStrings, LANGUAGE_OPTIONS } from '../i18n/translations';
 import type { ActiveTab } from '../types';
 
 interface NavbarProps {
@@ -60,8 +61,16 @@ export function Navbar({ onOpenAISettings, onOpenLiveVoice }: NavbarProps) {
   const isGeminiActive = settings.aiMode === 'auto' && serverAIStatus.configured;
   const aiLabel = isGeminiActive ? t.nav.aiPowered : t.nav.aiLocal;
 
+  const orderHistoryStrings = getOrderHistoryStrings(language);
+
   const tabs: Array<{ id: ActiveTab; label: string; shortLabel: string; icon: typeof ShoppingBag }> = [
     { id: 'customer', label: t.nav.customerTab, shortLabel: t.nav.customerShort, icon: ShoppingBag },
+    {
+      id: 'orders',
+      label: orderHistoryStrings.tabLabel,
+      shortLabel: orderHistoryStrings.tabShortLabel,
+      icon: History,
+    },
     { id: 'merchant', label: t.nav.merchantTab, shortLabel: t.nav.merchantShort, icon: Store },
     { id: 'economics', label: t.nav.economicsTab, shortLabel: t.nav.economicsShort, icon: BarChart3 },
   ];
@@ -281,7 +290,7 @@ export function Navbar({ onOpenAISettings, onOpenLiveVoice }: NavbarProps) {
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-slate-200 px-2 py-1.5"
       >
-        <div className="grid grid-cols-4 gap-1">
+        <div className="grid grid-cols-5 gap-1">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeTab === tab.id;

@@ -5,9 +5,11 @@ import { CustomerView } from './components/CustomerView';
 import { EconomicsView } from './components/EconomicsView';
 import { Footer } from './components/Footer';
 import { InfoHubView } from './components/InfoHubView';
+import { LiveOrderTrackingScreen } from './components/LiveOrderTrackingScreen';
 import { LiveVoiceAssistant } from './components/LiveVoiceAssistant';
 import { MerchantView } from './components/MerchantView';
 import { Navbar } from './components/Navbar';
+import { OrderHistoryView } from './components/OrderHistoryView';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 
@@ -58,7 +60,7 @@ function ToastBanner() {
 }
 
 function PadosiMartShell() {
-  const { activeTab } = useStore();
+  const { activeTab, trackingOrderId, setTrackingOrderId } = useStore();
   const { t } = useLanguage();
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
@@ -95,7 +97,16 @@ function PadosiMartShell() {
         onOpenLiveVoice={() => setLiveVoiceOpen(true)}
       />
       <main className="flex-1">
-        {activeTab === 'customer' && <CustomerView />}
+        {activeTab === 'customer' &&
+          (trackingOrderId ? (
+            <LiveOrderTrackingScreen
+              orderId={trackingOrderId}
+              onBack={() => setTrackingOrderId(null)}
+            />
+          ) : (
+            <CustomerView />
+          ))}
+        {activeTab === 'orders' && <OrderHistoryView />}
         {activeTab === 'merchant' && <MerchantView />}
         {activeTab === 'economics' && <EconomicsView />}
         {isInfoHub && <InfoHubView />}

@@ -88,6 +88,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     activeTab,
     setActiveTab,
     setFocusedOrderId,
+    setTrackingOrderId,
     subscribedStores,
     settings,
     serverAIStatus,
@@ -830,6 +831,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       );
       setActiveTab('customer');
       setFocusedOrderId(placedOrder.id);
+      setTrackingOrderId(placedOrder.id);
 
       // Fire the natural Merchant (Dukaandar) Voice Alert cleanly right after the call closes
       if (voiceAlertsEnabledRef.current && placedOrder.splits[0]) {
@@ -865,6 +867,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     endCall,
     setActiveTab,
     setFocusedOrderId,
+    setTrackingOrderId,
     showToast,
     stopAllPlayback,
     stopLiveInputHardware,

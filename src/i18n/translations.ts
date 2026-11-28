@@ -2366,4 +2366,233 @@ export function getSubscriptionStrings(language: AppLanguage): SubscriptionStrin
   }
 }
 
+export interface OrderHistoryStrings {
+  tabLabel: string;
+  tabShortLabel: string;
+  pageTitle: string;
+  pageSubtitle: string;
+  viewCartCta: string;
+  browseCatalogCta: string;
+  metricOrders: string;
+  metricCompleted: string;
+  metricSaved: string;
+  metricSpent: string;
+  filterAll: string;
+  filterCompleted: string;
+  filterActive: string;
+  filterCancelled: string;
+  searchPlaceholder: string;
+  statusDelivered: string;
+  statusInProgress: string;
+  statusCancelled: string;
+  reorderBtn: string;
+  addedViewCartBtn: string;
+  trackLiveBtn: string;
+  showDetails: string;
+  hideDetails: string;
+  savedPrefix: string;
+  splitNote: string;
+  emptyTitle: string;
+  emptySubtitle: string;
+  emptyFilteredTitle: string;
+  emptyFilteredSubtitle: string;
+  resetFiltersBtn: string;
+  reorderFromHistoryBtn: string;
+  itemsCountSuffix: string;
+  addSingleItem: string;
+  outOfStockTag: string;
+}
+
+export function getOrderHistoryStrings(language: AppLanguage): OrderHistoryStrings {
+  switch (language) {
+    case 'hi-IN':
+      return {
+        tabLabel: 'पुराने ऑर्डर',
+        tabShortLabel: 'ऑर्डर',
+        pageTitle: 'आपके पिछले ऑर्डर',
+        pageSubtitle: 'पड़ोस के किराना से पूरे हुए ऑर्डर देखें और एक क्लिक में फिर से कार्ट में जोड़ें।',
+        viewCartCta: 'कार्ट देखें',
+        browseCatalogCta: 'दुकान देखें',
+        metricOrders: 'कुल ऑर्डर',
+        metricCompleted: 'डिलीवर हुए',
+        metricSaved: 'डार्क-स्टोर से बचत',
+        metricSpent: 'कुल खरीदारी',
+        filterAll: 'सभी',
+        filterCompleted: 'पूरे हुए',
+        filterActive: 'चल रहे हैं',
+        filterCancelled: 'रद्द',
+        searchPlaceholder: 'ऑर्डर #, सामान या किराना दुकान खोजें...',
+        statusDelivered: 'डिलीवर हो गया',
+        statusInProgress: 'प्रगति पर है',
+        statusCancelled: 'रद्द किया गया',
+        reorderBtn: 'फिर से ऑर्डर करें',
+        addedViewCartBtn: 'कार्ट में जोड़ा · देखें',
+        trackLiveBtn: 'लाइव ट्रैक करें',
+        showDetails: 'विवरण देखें',
+        hideDetails: 'विवरण छुपाएं',
+        savedPrefix: 'बचत',
+        splitNote: 'स्प्लिट-राउटेड ऑर्डर',
+        emptyTitle: 'अभी कोई पिछला ऑर्डर नहीं है',
+        emptySubtitle: 'अपना पहला 500m किराना ऑर्डर करें — यह तुरंत यहां दिखाई देगा।',
+        emptyFilteredTitle: 'इस फ़िल्टर से कोई ऑर्डर नहीं मिला',
+        emptyFilteredSubtitle: 'खोज शब्द बदलें या सभी ऑर्डर देखने के लिए फ़िल्टर रीसेट करें।',
+        resetFiltersBtn: 'फ़िल्टर रीसेट करें',
+        reorderFromHistoryBtn: 'पिछले ऑर्डर से रीऑर्डर करें',
+        itemsCountSuffix: 'आइटम',
+        addSingleItem: '+ जोड़ें',
+        outOfStockTag: 'स्टॉक में नहीं',
+      };
+    case 'bn-IN':
+      return {
+        tabLabel: 'পুরানো অর্ডার',
+        tabShortLabel: 'অর্ডার',
+        pageTitle: 'আপনার অর্ডার ইতিহাস',
+        pageSubtitle: 'পাড়ার কিরানা থেকে সম্পন্ন অর্ডার দেখুন এবং এক ক্লিকে কার্টে যোগ করুন।',
+        viewCartCta: 'কার্ট দেখুন',
+        browseCatalogCta: 'দোকান দেখুন',
+        metricOrders: 'মোট অর্ডার',
+        metricCompleted: 'ডেলিভার হয়েছে',
+        metricSaved: 'ডার্ক-স্টোর থেকে সঞ্চয়',
+        metricSpent: 'মোট খরচ',
+        filterAll: 'সব',
+        filterCompleted: 'সম্পন্ন',
+        filterActive: 'চলমান',
+        filterCancelled: 'বাতিল',
+        searchPlaceholder: 'অর্ডার #, পণ্য বা কিরানা দোকান খুঁজুন...',
+        statusDelivered: 'ডেলিভার্ড',
+        statusInProgress: 'পথে আছে',
+        statusCancelled: 'বাতিল',
+        reorderBtn: 'পুনরায় অর্ডার করুন',
+        addedViewCartBtn: 'কার্টে যোগ হয়েছে · দেখুন',
+        trackLiveBtn: 'লাইভ ট্র্যাক করুন',
+        showDetails: 'বিস্তারিত',
+        hideDetails: 'লুকান',
+        savedPrefix: 'সঞ্চয়',
+        splitNote: 'স্প্লিট-রাউটেড',
+        emptyTitle: 'কোনো পুরানো অর্ডার নেই',
+        emptySubtitle: 'আপনার প্রথম 500m কিরানা অর্ডার দিন — এখানে সাথে সাথে দেখা যাবে।',
+        emptyFilteredTitle: 'কোনো মিল পাওয়া যায়নি',
+        emptyFilteredSubtitle: 'অন্য শব্দ দিয়ে খুঁজুন বা ফিল্টার রিসেট করুন।',
+        resetFiltersBtn: 'ফিল্টার রিসেট করুন',
+        reorderFromHistoryBtn: 'পুরানো অর্ডার থেকে রিঅর্ডার',
+        itemsCountSuffix: 'আইটেম',
+        addSingleItem: '+ যোগ',
+        outOfStockTag: 'স্টক নেই',
+      };
+    case 'mr-IN':
+      return {
+        tabLabel: 'मागील ऑर्डर',
+        tabShortLabel: 'ऑर्डर',
+        pageTitle: 'तुमचा ऑर्डर इतिहास',
+        pageSubtitle: 'शेजारच्या किराणा दुकानातून पूर्ण झालेले ऑर्डर पहा आणि एका क्लिकवर पुन्हा कार्टमध्ये जोडा.',
+        viewCartCta: 'कार्ट पहा',
+        browseCatalogCta: 'दुकान पहा',
+        metricOrders: 'एकूण ऑर्डर',
+        metricCompleted: 'पूर्ण झालेले',
+        metricSaved: 'डार्क-स्टोअरपेक्षा बचत',
+        metricSpent: 'एकूण खर्च',
+        filterAll: 'सर्व',
+        filterCompleted: 'पूर्ण झालेले',
+        filterActive: 'सुरू असलेले',
+        filterCancelled: 'रद्द',
+        searchPlaceholder: 'ऑर्डर #, वस्तू किंवा किराणा दुकान शोधा...',
+        statusDelivered: 'डिलिव्हर झाले',
+        statusInProgress: 'प्रगतीपथावर',
+        statusCancelled: 'रद्द केले',
+        reorderBtn: 'पुन्हा ऑर्डर करा',
+        addedViewCartBtn: 'कार्टमध्ये जोडले · पहा',
+        trackLiveBtn: 'लाइव्ह ट्रॅक करा',
+        showDetails: 'तपशील पहा',
+        hideDetails: 'तपशील लपवा',
+        savedPrefix: 'बचत',
+        splitNote: 'स्प्लिट-राउटेड ऑर्डर',
+        emptyTitle: 'अजून कोणताही मागील ऑर्डर नाही',
+        emptySubtitle: 'तुमचा पहिला 500m किराणा ऑर्डर करा — तो लगेच येथे दिसेल.',
+        emptyFilteredTitle: 'या फिल्टरमध्ये कोणताही ऑर्डर नाही',
+        emptyFilteredSubtitle: 'शोध बदला किंवा सर्व ऑर्डर पाहण्यासाठी फिल्टर रीसेट करा.',
+        resetFiltersBtn: 'फिल्टर रीसेट करा',
+        reorderFromHistoryBtn: 'मागील ऑर्डरमधून रीऑर्डर करा',
+        itemsCountSuffix: 'वस्तू',
+        addSingleItem: '+ जोडा',
+        outOfStockTag: 'स्टॉक नाही',
+      };
+    case 'hi-Latn':
+      return {
+        tabLabel: 'Order History',
+        tabShortLabel: 'Orders',
+        pageTitle: 'Aapke Purane Orders',
+        pageSubtitle: 'Pados ke Kirana se complete hue orders dekhein aur 1-click mein wapas cart mein add karein.',
+        viewCartCta: 'View Cart',
+        browseCatalogCta: 'Browse Store',
+        metricOrders: 'Total Orders',
+        metricCompleted: 'Completed',
+        metricSaved: 'Saved vs Dark Stores',
+        metricSpent: 'Total Spent',
+        filterAll: 'All',
+        filterCompleted: 'Completed',
+        filterActive: 'In Progress',
+        filterCancelled: 'Cancelled',
+        searchPlaceholder: 'Order #, item ya Kirana store search karein...',
+        statusDelivered: 'Delivered',
+        statusInProgress: 'In Progress',
+        statusCancelled: 'Cancelled',
+        reorderBtn: 'Reorder',
+        addedViewCartBtn: 'Added · View Cart',
+        trackLiveBtn: 'Track Live',
+        showDetails: 'Bill Details',
+        hideDetails: 'Hide Details',
+        savedPrefix: 'Saved',
+        splitNote: 'Split-routed across 2 Kiranas',
+        emptyTitle: 'Abhi koi past order nahi hai',
+        emptySubtitle: 'Apna pehla 500m Kirana order place karein — yahan turant dikhai dega.',
+        emptyFilteredTitle: 'Is filter mein koi order nahi mila',
+        emptyFilteredSubtitle: 'Search query change karein ya sabhi orders dekhne ke liye filter reset karein.',
+        resetFiltersBtn: 'Reset Filters',
+        reorderFromHistoryBtn: 'Reorder from Past Orders',
+        itemsCountSuffix: 'items',
+        addSingleItem: '+ Add',
+        outOfStockTag: 'Out of stock',
+      };
+    case 'en-IN':
+    default:
+      return {
+        tabLabel: 'Order History',
+        tabShortLabel: 'Orders',
+        pageTitle: 'Order History',
+        pageSubtitle: 'Review your past neighborhood Kirana deliveries and add completed baskets back to your cart in one tap.',
+        viewCartCta: 'View Cart',
+        browseCatalogCta: 'Browse Catalog',
+        metricOrders: 'Total Orders',
+        metricCompleted: 'Completed',
+        metricSaved: 'Saved vs Dark Stores',
+        metricSpent: 'Total Spent',
+        filterAll: 'All',
+        filterCompleted: 'Completed',
+        filterActive: 'In Progress',
+        filterCancelled: 'Cancelled',
+        searchPlaceholder: 'Search by order ID, item, or Kirana store...',
+        statusDelivered: 'Delivered',
+        statusInProgress: 'In Progress',
+        statusCancelled: 'Cancelled',
+        reorderBtn: 'Reorder',
+        addedViewCartBtn: 'Added · View Cart',
+        trackLiveBtn: 'Track Live',
+        showDetails: 'Order Details',
+        hideDetails: 'Hide Details',
+        savedPrefix: 'Saved',
+        splitNote: 'Split-routed across 2 Kiranas',
+        emptyTitle: 'No past orders yet',
+        emptySubtitle: 'Place your first 500m Kirana order and it will appear right here for quick reordering.',
+        emptyFilteredTitle: 'No orders match your filter',
+        emptyFilteredSubtitle: 'Try clearing your search or switching back to all orders.',
+        resetFiltersBtn: 'Reset Filters',
+        reorderFromHistoryBtn: 'Reorder from Past Orders',
+        itemsCountSuffix: 'items',
+        addSingleItem: '+ Add',
+        outOfStockTag: 'Out of stock',
+      };
+  }
+}
+
+
 

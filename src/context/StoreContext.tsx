@@ -134,6 +134,8 @@ interface StoreContextValue {
   setActiveTab: (tab: ActiveTab) => void;
   focusedOrderId: string | null;
   setFocusedOrderId: (orderId: string | null) => void;
+  trackingOrderId: string | null;
+  setTrackingOrderId: (orderId: string | null) => void;
   stores: KiranaStore[];
   subscribedStores: KiranaStore[];
   activateStoreSubscription: (
@@ -212,8 +214,17 @@ interface StoreContextValue {
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('customer');
+  const [activeTabState, setActiveTabState] = useState<ActiveTab>('customer');
   const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
+  const [trackingOrderId, setTrackingOrderId] = useState<string | null>(null);
+
+  const setActiveTab = useCallback((tab: ActiveTab) => {
+    setActiveTabState(tab);
+    if (tab !== 'customer') {
+      setTrackingOrderId(null);
+    }
+  }, []);
+  const activeTab = activeTabState;
   const [stores, setStores] = useState<KiranaStore[]>(() =>
     hydrateStores(loadJSON<KiranaStore[] | null>(STORAGE_KEYS.stores, null)),
   );
@@ -1218,6 +1229,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setActiveTab,
     focusedOrderId,
     setFocusedOrderId,
+    trackingOrderId,
+    setTrackingOrderId,
     stores,
     subscribedStores,
     activateStoreSubscription,

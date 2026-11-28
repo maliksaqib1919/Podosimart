@@ -14,6 +14,7 @@ import {
   Mic,
   MicOff,
   Minus,
+  Navigation,
   Plus,
   RotateCcw,
   Search,
@@ -33,6 +34,7 @@ import { useStore } from '../context/StoreContext';
 import {
   getAntiCancelStrings,
   getMerchantHubStrings,
+  getOrderHistoryStrings,
   getSubscriptionStrings,
 } from '../i18n/translations';
 import {
@@ -94,6 +96,7 @@ export function CustomerView() {
     serverAIStatus,
     focusedOrderId,
     setFocusedOrderId,
+    setTrackingOrderId,
     getNearestAvailableStore,
     routedCartLines,
     shopRoutingGroups,
@@ -117,6 +120,7 @@ export function CustomerView() {
   const antiCancel = useMemo(() => getAntiCancelStrings(language), [language]);
   const hub = useMemo(() => getMerchantHubStrings(language), [language]);
   const subText = useMemo(() => getSubscriptionStrings(language), [language]);
+  const orderHistoryStrings = useMemo(() => getOrderHistoryStrings(language), [language]);
 
   const trackerSteps = useMemo<Array<{ key: OrderStepStatus; label: string; sub: string }>>(
     () => [
@@ -184,6 +188,20 @@ export function CustomerView() {
     }, 100);
     setFocusedOrderId(null);
   }, [focusedOrderId, setFocusedOrderId]);
+
+  // Smoothly focus Smart Cart when user navigates back from Order History after reordering
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('padosi_scroll_to_cart') === '1') {
+        sessionStorage.removeItem('padosi_scroll_to_cart');
+        window.setTimeout(() => {
+          cartSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 120);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+  }, []);
 
   const activeProfile = useMemo(
     () =>
@@ -425,12 +443,13 @@ export function CustomerView() {
       return;
     }
     setConfirmedOrderId(placed.id);
+    setTrackingOrderId(placed.id);
     setDraftRating(0);
     setHoverRating(0);
     setDraftComment('');
     showToast(
       `Order #${placed.id} sent to ${placed.splits.map((s) => s.storeName).join(' & ')}`,
-      'Live synced with Dukaandar Dashboard & Voice Alert triggered!',
+      'Opening live map tracking & delivery partner chat!',
       'emerald',
     );
   }
@@ -753,6 +772,16 @@ export function CustomerView() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {!confirmedOrder.isCancelled && (
+                <button
+                  type="button"
+                  onClick={() => setTrackingOrderId(confirmedOrder.id)}
+                  className="px-3.5 py-2 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shadow-xs cursor-pointer"
+                >
+                  <Navigation className="w-3.5 h-3.5" />
+                  <span>Live Map &amp; Chat</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('merchant')}
@@ -766,7 +795,7 @@ export function CustomerView() {
                   href={buildWhatsAppOrderLink(confirmedOrder)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="px-3.5 py-2 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  className="px-3.5 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[#0F766E] text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
                 >
                   <MessageCircle className="w-3.5 h-3.5" />
                   <span>{t.customer.trackWhatsApp}</span>
@@ -1314,6 +1343,17 @@ export function CustomerView() {
                     {t.customer.basketEmptyDesc}
                   </p>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('orders');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-teal-200 bg-teal-50/80 hover:bg-teal-100 text-xs font-semibold text-[#0F766E] transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>{orderHistoryStrings.reorderFromHistoryBtn}</span>
+                </button>
               </div>
             ) : (
               <div className="p-5 space-y-4">

@@ -1143,6 +1143,104 @@ HARD 2-STEP ORDER SAFETY RULE: You are currently in TAKING_ORDER stage. You MUST
     }
   });
 
+  // 12. Live Delivery Partner Chat (Gemini-powered friendly local Kirana rider)
+  app.post('/api/ai/delivery-chat', async (req, res) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server.',
+        code: 'NO_API_KEY',
+      });
+      return;
+    }
+
+    const message = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
+    const partnerName =
+      typeof req.body?.partnerName === 'string' && req.body.partnerName.trim()
+        ? req.body.partnerName.trim()
+        : 'Raju';
+    const storeName =
+      typeof req.body?.storeName === 'string' && req.body.storeName.trim()
+        ? req.body.storeName.trim()
+        : 'Sharma Kirana Store';
+    const itemsSummary =
+      typeof req.body?.itemsSummary === 'string' ? req.body.itemsSummary.trim() : 'your grocery items';
+    const stageLabel =
+      typeof req.body?.stageLabel === 'string' ? req.body.stageLabel.trim() : 'Out for Delivery';
+    const etaMinutes = Number.isFinite(Number(req.body?.etaMinutes))
+      ? Math.max(0, Math.round(Number(req.body.etaMinutes)))
+      : 4;
+    const remainingMeters = Number.isFinite(Number(req.body?.remainingMeters))
+      ? Math.max(0, Math.round(Number(req.body.remainingMeters)))
+      : 220;
+    const customerAddress =
+      typeof req.body?.customerAddress === 'string' ? req.body.customerAddress.trim() : 'your doorstep';
+    const paymentMethod =
+      req.body?.paymentMethod === 'KHATA' ? 'Smart Khata' : 'Cash on Delivery';
+    const langInfo = getLanguageDirective(req.body?.language);
+    const history = Array.isArray(req.body?.history)
+      ? (req.body.history as Array<{ sender?: string; text?: string }>).slice(-6)
+      : [];
+
+    if (!message) {
+      res.status(400).json({ error: 'Chat message is required.' });
+      return;
+    }
+
+    const historyText =
+      history.length > 0
+        ? history
+            .map((h) => `${h.sender === 'customer' ? 'Customer' : partnerName}: ${h.text ?? ''}`)
+            .join('\n')
+        : 'No previous messages.';
+
+    try {
+      const { response, modelUsed } = await generateCommerceJSON(ai, {
+        contents: `Delivery context:
+- Delivery Partner: ${partnerName} from ${storeName}
+- Ordered Items: ${itemsSummary}
+- Current Stage: ${stageLabel}
+- Live ETA: ${etaMinutes <= 0 ? 'Arriving right now' : `${etaMinutes} min(s)`}
+- Remaining Distance: ${remainingMeters} meters
+- Delivery Address: ${customerAddress}
+- Payment Mode: ${paymentMethod}
+
+Recent chat:
+${historyText}
+
+Customer just sent: "${message}"`,
+        config: {
+          systemInstruction: `You are ${partnerName}, a warm, polite, trustworthy local neighborhood delivery helper from ${storeName} delivering a PadosiMart order on foot/scooter within 500m.
+${langInfo.instruction}
+Rules:
+1. Reply in 1–2 short, natural, friendly sentences (under 32 words) like a real Indian Kirana delivery partner ("Ji bilkul", "Sure ji", etc. matching the active language).
+2. Accurately reference the customer's exact ordered items, current stage (${stageLabel}), live ETA (${etaMinutes <= 0 ? 'arriving right now' : `${etaMinutes} min`}), and remaining distance (${remainingMeters}m) when helpful.
+3. If the customer says "Leave at gate" or "Don't ring bell", reassure them politely that you will follow their exact instruction and drop their items safely.
+4. Plain text only — NO markdown asterisks, bullet lists, or robotic phrasing.`,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              reply: { type: Type.STRING },
+            },
+            required: ['reply'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText) as { reply?: string };
+      res.json({
+        reply: parsed.reply?.trim() ?? '',
+        engine: 'gemini',
+        model: modelUsed,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : 'Delivery chat failed';
+      res.status(502).json({ error: errMsg, code: 'GEMINI_DELIVERY_CHAT_ERROR' });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

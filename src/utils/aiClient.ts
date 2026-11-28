@@ -903,3 +903,140 @@ export async function sendAssistantTurnWithAI(
 
   return localCheck;
 }
+
+export interface DeliveryChatPayload {
+  message: string;
+  history: Array<{ sender: 'customer' | 'partner'; text: string }>;
+  partnerName: string;
+  storeName: string;
+  itemsSummary: string;
+  stageLabel: string;
+  etaMinutes: number;
+  remainingMeters: number;
+  customerAddress: string;
+  paymentMethod: 'COD' | 'KHATA';
+  language: AppLanguage;
+}
+
+export interface DeliveryChatReply {
+  reply: string;
+  engine: 'gemini' | 'local';
+  model?: string;
+}
+
+function buildLocalDeliveryPartnerReply(payload: DeliveryChatPayload): DeliveryChatReply {
+  const lower = payload.message.toLowerCase();
+  const etaPhrase =
+    payload.remainingMeters <= 15 || payload.etaMinutes <= 0
+      ? 'right outside your gate'
+      : `about ${payload.etaMinutes} min away (${payload.remainingMeters}m left)`;
+
+  if (lower.includes('gate') || lower.includes('guard') || lower.includes('bahar')) {
+    return {
+      reply: `Sure ji! I will safely leave your ${payload.itemsSummary} at the gate and message you once placed. I am ${etaPhrase}.`,
+      engine: 'local',
+    };
+  }
+
+  if (lower.includes('bell') || lower.includes('quiet') || lower.includes('knock') || lower.includes('ghanti')) {
+    return {
+      reply: `Noted ji, I will not ring the bell! I'll quietly hand over your bag from ${payload.storeName} — ${etaPhrase}.`,
+      engine: 'local',
+    };
+  }
+
+  if (
+    lower.includes('where') ||
+    lower.includes('kahan') ||
+    lower.includes('location') ||
+    lower.includes('time') ||
+    lower.includes('kitna') ||
+    lower.includes('eta')
+  ) {
+    if (payload.stageLabel === 'Order Confirmed' || payload.stageLabel === 'Packed at Kirana') {
+      return {
+        reply: `Namaste ji! I'm ${payload.partnerName} at ${payload.storeName} packing your ${payload.itemsSummary}. Leaving in a moment — ETA ${Math.max(1, payload.etaMinutes)} mins!`,
+        engine: 'local',
+      };
+    }
+    if (payload.remainingMeters <= 15 || payload.etaMinutes <= 0) {
+      return {
+        reply: `Namaste ji! I have reached ${payload.customerAddress} with your ${payload.itemsSummary}. Stepping up to your doorstep now!`,
+        engine: 'local',
+      };
+    }
+    return {
+      reply: `I'm on the road right now with your ${payload.itemsSummary} — just ${payload.remainingMeters}m away (${payload.etaMinutes} min ETA)!`,
+      engine: 'local',
+    };
+  }
+
+  if (lower.includes('pay') || lower.includes('cash') || lower.includes('khata') || lower.includes('upi')) {
+    const payLine =
+      payload.paymentMethod === 'KHATA'
+        ? 'Your order is already logged on Smart Khata, so no cash needed at delivery.'
+        : 'You can pay Cash or UPI when I hand over the bag.';
+    return {
+      reply: `Ji bilkul! ${payLine} I am ${etaPhrase} with your ${payload.itemsSummary}.`,
+      engine: 'local',
+    };
+  }
+
+  return {
+    reply: `Ji bilkul! This is ${payload.partnerName} from ${payload.storeName}. I have your ${payload.itemsSummary} safe with me — currently ${payload.stageLabel} (${etaPhrase}).`,
+    engine: 'local',
+  };
+}
+
+export async function sendDeliveryPartnerChatWithAI(
+  payload: DeliveryChatPayload,
+  mode: AIEngineMode,
+): Promise<DeliveryChatReply> {
+  const localReply = buildLocalDeliveryPartnerReply(payload);
+
+  if (mode === 'local') {
+    return localReply;
+  }
+
+  try {
+    const res = await fetch('/api/ai/delivery-chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    if (res.ok) {
+      const data = (await res.json()) as { reply?: string; model?: string };
+      if (data.reply?.trim()) {
+        return {
+          reply: data.reply.trim(),
+          engine: 'gemini',
+          model: data.model ?? 'gemini-2.5-flash',
+        };
+      }
+    }
+  } catch {
+    // Fall through to direct Gemini REST or local contextual fallback
+  }
+
+  // Direct Gemini fallback for static deployments (e.g., Vercel) when client key is present
+  const directPrompt =
+    `You are ${payload.partnerName}, a friendly local Indian Kirana delivery rider from ${payload.storeName}. ` +
+    `Ordered items: ${payload.itemsSummary}. Current stage: ${payload.stageLabel}. ` +
+    `ETA: ${payload.etaMinutes <= 0 ? 'Arriving right now' : `${payload.etaMinutes} mins`}. ` +
+    `Remaining distance: ${payload.remainingMeters}m. Address: ${payload.customerAddress}. ` +
+    `Language: ${payload.language}. ` +
+    `Reply warmly in 1-2 short natural plain-text sentences (no markdown). ` +
+    `Return ONLY valid JSON: {"reply":"..."}. Customer message: "${payload.message.replace(/"/g, "'")}"`;
+
+  const direct = await callDirectGeminiJson<{ reply?: string }>(directPrompt);
+  if (direct?.reply?.trim()) {
+    return {
+      reply: direct.reply.trim(),
+      engine: 'gemini',
+      model: 'gemini-2.5-flash',
+    };
+  }
+
+  return localReply;
+}
