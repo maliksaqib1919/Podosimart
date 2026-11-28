@@ -23,23 +23,106 @@ export interface ServerAIStatus {
   configured: boolean;
   model: string;
   checked: boolean;
+  serverLiveAvailable?: boolean;
+}
+
+const CLIENT_KEY_STORAGE_KEYS = [
+  'padosimart_gemini_api_key',
+  'gemini_api_key',
+  'GEMINI_API_KEY',
+];
+
+/**
+ * Resolves a client-side Gemini API key for static deployments (e.g. Vercel SPA)
+ * when the Express /api/* backend is not running.
+ * Priority:
+ *  1) User-saved key in localStorage
+ *  2) import.meta.env.VITE_GEMINI_API_KEY
+ */
+export function resolveClientGeminiApiKey(): string | null {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      for (const storageKey of CLIENT_KEY_STORAGE_KEYS) {
+        const stored = window.localStorage.getItem(storageKey)?.trim();
+        if (stored && stored !== 'MY_GEMINI_API_KEY' && stored.length > 10) {
+          return stored;
+        }
+      }
+    }
+  } catch {
+    // Ignore storage access errors in restricted iframes
+  }
+
+  try {
+    const envObj = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    const viteKey = envObj?.VITE_GEMINI_API_KEY?.trim();
+    if (viteKey && viteKey !== 'MY_GEMINI_API_KEY' && viteKey.length > 10) {
+      return viteKey;
+    }
+  } catch {
+    // Ignore env access errors
+  }
+
+  return null;
+}
+
+async function callDirectGeminiJson<T>(prompt: string): Promise<T | null> {
+  const apiKey = resolveClientGeminiApiKey();
+  if (!apiKey) return null;
+
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.25,
+            responseMimeType: 'application/json',
+          },
+        }),
+      },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+    if (!rawText) return null;
+    return JSON.parse(rawText) as T;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchServerAIStatus(): Promise<ServerAIStatus> {
   try {
     const res = await fetch('/api/ai/status');
-    if (!res.ok) {
-      return { configured: false, model: 'gemini-4-hydrogen', checked: true };
+    if (res.ok) {
+      const data = (await res.json()) as { configured?: boolean; model?: string };
+      const serverConfigured = Boolean(data.configured);
+      if (serverConfigured) {
+        return {
+          configured: true,
+          model: data.model ?? 'gemini-2.5-flash',
+          checked: true,
+          serverLiveAvailable: true,
+        };
+      }
     }
-    const data = (await res.json()) as { configured?: boolean; model?: string };
-    return {
-      configured: Boolean(data.configured),
-      model: data.model ?? 'gemini-4-hydrogen',
-      checked: true,
-    };
   } catch {
-    return { configured: false, model: 'gemini-4-hydrogen', checked: true };
+    // Fall through to client-key check for static deployments (e.g. Vercel)
   }
+
+  const clientKey = resolveClientGeminiApiKey();
+  return {
+    configured: Boolean(clientKey),
+    model: 'gemini-2.5-flash',
+    checked: true,
+    serverLiveAvailable: false,
+  };
 }
 
 export async function parseHinglishCartWithAI(
@@ -669,28 +752,61 @@ export async function sendAssistantTurnWithAI(
       }),
     });
 
-    if (!res.ok) {
-      return localCheck;
+    if (res.ok) {
+      const data = (await res.json()) as {
+        reply?: string;
+        items?: Array<{ productId: string; quantity: number }>;
+        isOrderConfirmation?: boolean;
+        model?: string;
+      };
+
+      const items =
+        Array.isArray(data.items) && data.items.length > 0 ? data.items : localCheck.items;
+
+      return {
+        reply: data.reply?.trim() || localCheck.reply,
+        items,
+        isOrderConfirmation: Boolean(data.isOrderConfirmation) || localCheck.isOrderConfirmation,
+        engine: 'gemini',
+        model: data.model,
+      };
     }
+  } catch {
+    // Fall through to direct Gemini REST (if client key exists) or local multilingual engine
+  }
 
-    const data = (await res.json()) as {
-      reply?: string;
-      items?: Array<{ productId: string; quantity: number }>;
-      isOrderConfirmation?: boolean;
-      model?: string;
-    };
+  // Direct Gemini fallback for static deployments (e.g. Vercel SPA without Express /api/*)
+  const catalogList = PRODUCTS.map((p) => `${p.id}: ${p.name} ${p.packSize} (₹${p.price})`).join('; ');
+  const directPrompt =
+    `You are ${payload.personaName}, a warm neighbourhood Indian grocery assistant on PadosiMart. ` +
+    `Language code: ${payload.language}. Role: ${payload.role}. Current cart: ${payload.cartSummary}. ` +
+    `Catalog: ${catalogList}. ` +
+    `STRICT RULE: NEVER say "your order is placed" or "order confirmed" — if the user wants to checkout, set isOrderConfirmation: true and say you are showing their 2-digit confirmation code. ` +
+    `Return ONLY valid JSON: {"reply":"1-2 short natural sentences in ${payload.language}","items":[{"productId":"id","quantity":1}],"isOrderConfirmation":false}. ` +
+    `User said: "${payload.text.replace(/"/g, "'")}"`;
 
-    const items =
-      Array.isArray(data.items) && data.items.length > 0 ? data.items : localCheck.items;
+  const direct = await callDirectGeminiJson<{
+    reply?: string;
+    items?: Array<{ productId: string; quantity: number }>;
+    isOrderConfirmation?: boolean;
+  }>(directPrompt);
+
+  if (direct && (direct.reply?.trim() || (Array.isArray(direct.items) && direct.items.length > 0))) {
+    const validIds = new Set(PRODUCTS.map((p) => p.id));
+    const cleanedItems = Array.isArray(direct.items)
+      ? direct.items.filter(
+          (i) => i && validIds.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
+        )
+      : [];
 
     return {
-      reply: data.reply?.trim() || localCheck.reply,
-      items,
-      isOrderConfirmation: Boolean(data.isOrderConfirmation) || localCheck.isOrderConfirmation,
+      reply: direct.reply?.trim() || localCheck.reply,
+      items: cleanedItems.length > 0 ? cleanedItems : localCheck.items,
+      isOrderConfirmation: Boolean(direct.isOrderConfirmation) || localCheck.isOrderConfirmation,
       engine: 'gemini',
-      model: data.model,
+      model: 'gemini-2.5-flash',
     };
-  } catch {
-    return localCheck;
   }
+
+  return localCheck;
 }

@@ -26,7 +26,10 @@ const TTS_PREVIEW_MODEL = 'gemini-2.5-flash-preview-tts';
 const VALID_VOICES = new Set(['Kore', 'Aoede', 'Puck', 'Zephyr', 'Charon', 'Fenrir']);
 
 function getGeminiClient(apiVersion?: 'v1' | 'v1beta'): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey =
+    process.env.GEMINI_API_KEY?.trim() ||
+    process.env.VITE_GEMINI_API_KEY?.trim() ||
+    process.env.API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }

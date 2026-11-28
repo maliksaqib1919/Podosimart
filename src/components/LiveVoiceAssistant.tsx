@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
-  AudioWaveform,
   CheckCircle2,
   Globe,
   Loader2,
@@ -91,6 +90,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     setFocusedOrderId,
     subscribedStores,
     settings,
+    serverAIStatus,
     updateSettings,
     routedCartLines,
     shopRoutingGroups,
@@ -156,6 +156,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const isCallActiveRef = useRef<boolean>(false);
   const isEndingCallRef = useRef<boolean>(false);
   const isOrderConfirmedRef = useRef<boolean>(false);
+  const handsFreeCallRef = useRef<boolean>(false);
+  const wsReadyRef = useRef<boolean>(false);
   const callStageRef = useRef<'TAKING_ORDER' | 'AWAITING_PIN' | 'ORDER_PLACED'>('TAKING_ORDER');
   const activePinRef = useRef<string | null>(null);
   const wrongPinAttemptsRef = useRef<number>(0);
@@ -164,6 +166,9 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const speechTimeoutRef = useRef<number | null>(null);
   const pinListenFallbackTimerRef = useRef<number | null>(null);
   const pinRestartTimerRef = useRef<number | null>(null);
+  const wsConnectTimeoutRef = useRef<number | null>(null);
+  const handsFreeRestartTimerRef = useRef<number | null>(null);
+  const handsFreeSpeakFallbackRef = useRef<number | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const mutedRef = useRef<boolean>(false);
@@ -191,6 +196,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const voicePaymentRef = useRef<PaymentMethod>(canUseKhata ? voicePaymentMethod : 'COD');
   const isHighCancelRiskRef = useRef(isHighCancelRisk);
   const voiceAlertsEnabledRef = useRef(settings.voiceAlertsEnabled);
+  const serverLiveAvailableRef = useRef<boolean>(Boolean(serverAIStatus.serverLiveAvailable));
+  const serverStatusCheckedRef = useRef<boolean>(Boolean(serverAIStatus.checked));
   const translationsRef = useRef(t);
   const antiCancelRef = useRef(antiCancel);
   const onCloseRef = useRef(onClose);
@@ -207,6 +214,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   voicePaymentRef.current = canUseKhata ? voicePaymentMethod : 'COD';
   isHighCancelRiskRef.current = isHighCancelRisk;
   voiceAlertsEnabledRef.current = settings.voiceAlertsEnabled;
+  serverLiveAvailableRef.current = Boolean(serverAIStatus.serverLiveAvailable);
+  serverStatusCheckedRef.current = Boolean(serverAIStatus.checked);
   translationsRef.current = t;
   antiCancelRef.current = antiCancel;
   onCloseRef.current = onClose;
@@ -234,9 +243,19 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         window.clearTimeout(pinRestartTimerRef.current);
         pinRestartTimerRef.current = null;
       }
+      if (handsFreeRestartTimerRef.current !== null) {
+        window.clearTimeout(handsFreeRestartTimerRef.current);
+        handsFreeRestartTimerRef.current = null;
+      }
+      if (handsFreeSpeakFallbackRef.current !== null) {
+        window.clearTimeout(handsFreeSpeakFallbackRef.current);
+        handsFreeSpeakFallbackRef.current = null;
+      }
     } catch {
       pinListenFallbackTimerRef.current = null;
       pinRestartTimerRef.current = null;
+      handsFreeRestartTimerRef.current = null;
+      handsFreeSpeakFallbackRef.current = null;
     }
     try {
       const rec = recognitionRef.current;
@@ -372,6 +391,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const cleanupCallResources = useCallback(() => {
     isEndingCallRef.current = true;
     isCallActiveRef.current = false;
+    handsFreeCallRef.current = false;
+    wsReadyRef.current = false;
     suppressWsMicRef.current = false;
 
     try {
@@ -379,8 +400,23 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         window.clearTimeout(speechTimeoutRef.current);
         speechTimeoutRef.current = null;
       }
+      if (wsConnectTimeoutRef.current !== null) {
+        window.clearTimeout(wsConnectTimeoutRef.current);
+        wsConnectTimeoutRef.current = null;
+      }
+      if (handsFreeRestartTimerRef.current !== null) {
+        window.clearTimeout(handsFreeRestartTimerRef.current);
+        handsFreeRestartTimerRef.current = null;
+      }
+      if (handsFreeSpeakFallbackRef.current !== null) {
+        window.clearTimeout(handsFreeSpeakFallbackRef.current);
+        handsFreeSpeakFallbackRef.current = null;
+      }
     } catch {
       speechTimeoutRef.current = null;
+      wsConnectTimeoutRef.current = null;
+      handsFreeRestartTimerRef.current = null;
+      handsFreeSpeakFallbackRef.current = null;
     }
 
     stopLiveInputHardware();
@@ -409,6 +445,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     (closeModal = true) => {
       isEndingCallRef.current = true;
       isCallActiveRef.current = false;
+      handsFreeCallRef.current = false;
+      wsReadyRef.current = false;
       callStageRef.current = 'TAKING_ORDER';
       activePinRef.current = null;
       wrongPinAttemptsRef.current = 0;
@@ -517,8 +555,56 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     [stopAllPlayback],
   );
 
-  // Forward ref to allow mutually recursive hands-free PIN listener + verification turn without stale closures
+  // Forward refs to allow mutually recursive hands-free listeners + turns without stale closures
   const startHandsFreePinListenerRef = useRef<() => boolean>(() => false);
+  const startHandsFreeOrderListenerRef = useRef<() => boolean>(() => false);
+  const processUserUtteranceRef = useRef<(rawText: string, speakReply?: boolean) => Promise<void>>(
+    async () => {},
+  );
+
+  /**
+   * Speaks an assistant line and, if the user is in continuous Hands-Free Call Mode,
+   * automatically resumes listening once speaking finishes (with a dynamic safety timer
+   * so mobile Chrome never gets stuck if speechSynthesis.onend does not fire).
+   */
+  const speakLineWithHandsFreeResume = useCallback(
+    (line: string, preferFast = true) => {
+      stopBrowserRecognitionOnly();
+      if (isEndingCallRef.current || isOrderConfirmedRef.current) return;
+
+      let resumed = false;
+      const resumeIfHandsFree = (fromFallback = false) => {
+        if (resumed) return;
+        resumed = true;
+        if (handsFreeSpeakFallbackRef.current !== null) {
+          window.clearTimeout(handsFreeSpeakFallbackRef.current);
+          handsFreeSpeakFallbackRef.current = null;
+        }
+        if (fromFallback && isModelSpeakingRef.current) {
+          stopAllPlayback();
+        }
+        if (
+          handsFreeCallRef.current &&
+          !isEndingCallRef.current &&
+          !isOrderConfirmedRef.current &&
+          !mutedRef.current &&
+          callStageRef.current === 'TAKING_ORDER'
+        ) {
+          handsFreeRestartTimerRef.current = window.setTimeout(() => {
+            startHandsFreeOrderListenerRef.current();
+          }, 240);
+        }
+      };
+
+      const fallbackMs = Math.min(8200, Math.max(3600, line.length * 85));
+      handsFreeSpeakFallbackRef.current = window.setTimeout(
+        () => resumeIfHandsFree(true),
+        fallbackMs,
+      );
+      speakAssistantLine(line, preferFast, () => resumeIfHandsFree(false));
+    },
+    [speakAssistantLine, stopAllPlayback, stopBrowserRecognitionOnly],
+  );
 
   /**
    * Return cleanly from AWAITING_PIN -> TAKING_ORDER without placing any order.
@@ -537,9 +623,13 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
       const line = customSpokenLine ?? getVoiceCancelledBackToOrderLine(languageRef.current);
       appendTranscript('assistant', line);
-      speakAssistantLine(line, true);
+      if (handsFreeCallRef.current) {
+        speakLineWithHandsFreeResume(line, true);
+      } else {
+        speakAssistantLine(line, true);
+      }
     },
-    [appendTranscript, speakAssistantLine, stopBrowserRecognitionOnly],
+    [appendTranscript, speakAssistantLine, speakLineWithHandsFreeResume, stopBrowserRecognitionOnly],
   );
 
   /**
@@ -1053,6 +1143,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       const text = rawText.trim();
       if (!text || isEndingCallRef.current || isOrderConfirmedRef.current) return;
 
+      // Pause active browser recognition while processing & speaking so the mic never hears itself
+      stopBrowserRecognitionOnly();
       appendTranscript('user', text);
 
       // STATE 2: AWAITING_PIN — intercept strictly BEFORE Gemini
@@ -1147,7 +1239,11 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         if (turn.reply) {
           appendTranscript('assistant', turn.reply);
           if (speakReply) {
-            speakAssistantLine(turn.reply, false);
+            if (handsFreeCallRef.current) {
+              speakLineWithHandsFreeResume(turn.reply, true);
+            } else {
+              speakAssistantLine(turn.reply, false);
+            }
           }
         }
       } finally {
@@ -1166,9 +1262,157 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       role,
       settings.aiMode,
       speakAssistantLine,
+      speakLineWithHandsFreeResume,
+      stopBrowserRecognitionOnly,
       updateCartQty,
     ],
   );
+
+  processUserUtteranceRef.current = processUserUtterance;
+
+  /**
+   * Continuous Hands-Free Order Listening Loop (used automatically on Vercel / mobile Chrome
+   * or whenever the /api/live WebSocket stream is unavailable). Zero red errors!
+   */
+  const startHandsFreeOrderListener = useCallback((): boolean => {
+    if (
+      isEndingCallRef.current ||
+      isOrderConfirmedRef.current ||
+      !handsFreeCallRef.current ||
+      mutedRef.current ||
+      isModelSpeakingRef.current ||
+      callStageRef.current !== 'TAKING_ORDER'
+    ) {
+      return false;
+    }
+    if (recognitionRef.current) return true;
+
+    const recognizer = createBrowserSpeechRecognizer(speechLangRef.current);
+    if (!recognizer) {
+      // Browser lacks SpeechRecognition; stay cleanly connected for quick chips & text input
+      return false;
+    }
+
+    recognizer.lang = speechLangRef.current;
+    recognizer.continuous = false;
+    recognizer.interimResults = true;
+    recognitionRef.current = recognizer;
+    isCallActiveRef.current = true;
+    setIsBrowserListening(true);
+
+    let captured = '';
+
+    recognizer.onresult = (event) => {
+      if (
+        isEndingCallRef.current ||
+        isOrderConfirmedRef.current ||
+        !handsFreeCallRef.current ||
+        callStageRef.current !== 'TAKING_ORDER'
+      ) {
+        return;
+      }
+      let combined = '';
+      for (let i = 0; i < event.results.length; i += 1) {
+        combined += event.results[i][0].transcript;
+      }
+      captured = combined.trim();
+      setQuickText(captured);
+    };
+
+    recognizer.onerror = (event) => {
+      setIsBrowserListening(false);
+      if (recognitionRef.current === recognizer) {
+        recognitionRef.current = null;
+      }
+      // Never show a red error banner on normal silence/network/aborted recognition events
+      if (
+        !isEndingCallRef.current &&
+        !isOrderConfirmedRef.current &&
+        handsFreeCallRef.current &&
+        !mutedRef.current &&
+        !isModelSpeakingRef.current &&
+        callStageRef.current === 'TAKING_ORDER' &&
+        (event.error === 'no-speech' || event.error === 'network' || event.error === 'aborted')
+      ) {
+        handsFreeRestartTimerRef.current = window.setTimeout(() => {
+          startHandsFreeOrderListenerRef.current();
+        }, 420);
+      }
+    };
+
+    recognizer.onend = () => {
+      setIsBrowserListening(false);
+      if (recognitionRef.current === recognizer) {
+        recognitionRef.current = null;
+      }
+      if (
+        isEndingCallRef.current ||
+        isOrderConfirmedRef.current ||
+        !handsFreeCallRef.current ||
+        callStageRef.current !== 'TAKING_ORDER'
+      ) {
+        return;
+      }
+
+      const finalSpoken = captured.trim();
+      setQuickText('');
+      if (finalSpoken) {
+        void processUserUtteranceRef.current(finalSpoken, true);
+      } else if (!mutedRef.current && !isModelSpeakingRef.current) {
+        handsFreeRestartTimerRef.current = window.setTimeout(() => {
+          startHandsFreeOrderListenerRef.current();
+        }, 350);
+      }
+    };
+
+    try {
+      recognizer.start();
+      return true;
+    } catch {
+      setIsBrowserListening(false);
+      if (recognitionRef.current === recognizer) {
+        recognitionRef.current = null;
+      }
+      return false;
+    }
+  }, []);
+
+  startHandsFreeOrderListenerRef.current = startHandsFreeOrderListener;
+
+  /**
+   * Seamless, silent auto-fallback into Continuous Hands-Free Voice Call Mode
+   * using Web Speech API + Gemini/local intelligence + natural Indian voice TTS.
+   * Releases any WebSocket/AudioContext first so Android Chrome frees the mic cleanly.
+   */
+  const startHandsFreeFallbackCall = useCallback(() => {
+    if (isEndingCallRef.current || handsFreeCallRef.current) return;
+
+    try {
+      if (wsConnectTimeoutRef.current !== null) {
+        window.clearTimeout(wsConnectTimeoutRef.current);
+        wsConnectTimeoutRef.current = null;
+      }
+    } catch {
+      wsConnectTimeoutRef.current = null;
+    }
+
+    // Release any pending WS / MediaStream / AudioContext so Android Chrome frees the mic
+    stopLiveInputHardware();
+    stopAllPlayback();
+
+    handsFreeCallRef.current = true;
+    wsReadyRef.current = false;
+    isCallActiveRef.current = true;
+    setErrorMsg(null);
+    setPhase('connected');
+
+    const greeting = getAssistantGreetingSample(
+      languageRef.current,
+      personaRef.current.personaName,
+    );
+    appendTranscript('assistant', greeting);
+    speakLineWithHandsFreeResume(greeting, true);
+  }, [appendTranscript, speakLineWithHandsFreeResume, stopAllPlayback, stopLiveInputHardware]);
 
   const handlePreviewVoice = async (voiceName: AssistantVoiceName) => {
     const profile =
@@ -1178,15 +1422,12 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     setIsPreviewingVoice(true);
     try {
       const sampleText = getAssistantGreetingSample(language, profile.personaName);
-      const result = await playHumanSpeech(sampleText, {
+      await playHumanSpeech(sampleText, {
         voiceName: profile.voiceName,
         style: profile.stylePrompt,
         lang: speechLang,
         appLanguage: language,
       });
-      if (result.error && result.engine === 'browser') {
-        setErrorMsg(`Using ${languageMeta.nativeLabel} browser voice (${result.error})`);
-      }
     } finally {
       setIsPreviewingVoice(false);
     }
@@ -1295,12 +1536,15 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
   const startLiveConversation = async () => {
     if (phase === 'connecting' || phase === 'connected') return;
+    ensureUnlockedAudioContext();
     stopHumanSpeech();
     setErrorMsg(null);
     setPhase('connecting');
     setTranscripts([]);
     isEndingCallRef.current = false;
     isOrderConfirmedRef.current = false;
+    handsFreeCallRef.current = false;
+    wsReadyRef.current = false;
     suppressWsMicRef.current = false;
     callStageRef.current = 'TAKING_ORDER';
     activePinRef.current = null;
@@ -1313,10 +1557,19 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     liveOutputBufferRef.current = '';
     liveTurnAddedQtyRef.current = {};
 
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setErrorMsg(t.assistant.errorHint);
-      setPhase('error');
-      isCallActiveRef.current = false;
+    // Instant zero-error fallback when backend /api/live is unavailable (e.g. static Vercel SPA)
+    // or when getUserMedia is restricted on mobile browsers.
+    const isStaticVercelHost =
+      typeof window !== 'undefined' &&
+      (window.location.hostname.endsWith('.vercel.app') ||
+        (serverStatusCheckedRef.current && !serverLiveAvailableRef.current));
+
+    if (
+      isStaticVercelHost ||
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      startHandsFreeFallbackCall();
       return;
     }
 
@@ -1344,6 +1597,13 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       inputCtxRef.current = inputCtx;
       outputCtxRef.current = outputCtx;
       nextStartTimeRef.current = outputCtx.currentTime;
+
+      // Fast 2.4s fallback guard if /api/live doesn't send ready (e.g. serverless proxy or mobile restriction)
+      wsConnectTimeoutRef.current = window.setTimeout(() => {
+        if (!wsReadyRef.current && !isEndingCallRef.current && !handsFreeCallRef.current) {
+          startHandsFreeFallbackCall();
+        }
+      }, 2400);
 
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const defaultStore = subscribedStores[0]?.name ?? 'PadosiMart Kirana';
@@ -1417,6 +1677,12 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
           };
 
           if (msg.ready) {
+            wsReadyRef.current = true;
+            if (wsConnectTimeoutRef.current !== null) {
+              window.clearTimeout(wsConnectTimeoutRef.current);
+              wsConnectTimeoutRef.current = null;
+            }
+            setErrorMsg(null);
             setPhase('connected');
           }
           if (msg.audio && !isOrderConfirmedRef.current && callStageRef.current === 'TAKING_ORDER') {
@@ -1524,8 +1790,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
             stopAllPlayback();
           }
           if (msg.error) {
-            setErrorMsg(msg.error);
-            setPhase('error');
+            // Silently switch to continuous hands-free voice mode instead of showing a red error banner
+            startHandsFreeFallbackCall();
           }
         } catch {
           // Ignore non-JSON frames
@@ -1533,21 +1799,43 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       };
 
       ws.onerror = () => {
-        if (isEndingCallRef.current) return;
-        setErrorMsg(t.assistant.errorHint);
-        setPhase('error');
+        if (isEndingCallRef.current || handsFreeCallRef.current) return;
+        startHandsFreeFallbackCall();
       };
 
       ws.onclose = () => {
-        if (isEndingCallRef.current) return;
+        if (isEndingCallRef.current || handsFreeCallRef.current) return;
+        if (!wsReadyRef.current) {
+          startHandsFreeFallbackCall();
+          return;
+        }
         isCallActiveRef.current = false;
-        setPhase((prev) => (prev === 'error' ? 'error' : 'idle'));
+        setPhase('idle');
       };
-    } catch (err) {
-      cleanupCallResources();
-      const message = err instanceof Error ? err.message : t.assistant.errorHint;
-      setErrorMsg(message);
-      setPhase('error');
+    } catch {
+      // Mobile Chrome AudioContext / getUserMedia fallback -> seamless hands-free mode, zero red error
+      if (!isEndingCallRef.current) {
+        startHandsFreeFallbackCall();
+      }
+    }
+  };
+
+  const handleToggleMute = () => {
+    const nextMuted = !mutedRef.current;
+    mutedRef.current = nextMuted;
+    setMuted(nextMuted);
+
+    if (handsFreeCallRef.current) {
+      if (nextMuted) {
+        stopBrowserRecognitionOnly();
+      } else if (
+        !isEndingCallRef.current &&
+        !isOrderConfirmedRef.current &&
+        !isModelSpeakingRef.current &&
+        callStageRef.current === 'TAKING_ORDER'
+      ) {
+        startHandsFreeOrderListenerRef.current();
+      }
     }
   };
 
@@ -1930,40 +2218,50 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
             })}
           </div>
 
-          <div className="text-xs font-semibold text-slate-700 max-w-sm">
-            {isPlacingOrder && t.assistant.placingOrderHint}
-            {!isPlacingOrder &&
-              callState === 'AWAITING_VERIFICATION' &&
-              verificationPin &&
-              `${antiCancel.sayPinHintPrefix} ${verificationPin}"`}
-            {!isPlacingOrder &&
-              callState === 'TAKING_ORDER' &&
-              phase === 'idle' &&
-              !isBrowserListening &&
-              t.assistant.idleHint}
-            {!isPlacingOrder &&
-              callState === 'TAKING_ORDER' &&
-              isBrowserListening &&
-              t.assistant.voiceOnlyListeningHint}
-            {!isPlacingOrder &&
-              callState === 'TAKING_ORDER' &&
-              phase === 'connecting' &&
-              t.assistant.connectingHint}
-            {!isPlacingOrder &&
-              callState === 'TAKING_ORDER' &&
-              phase === 'connected' &&
-              (isModelSpeaking
-                ? `${activeVoiceProfile.personaName}: ${t.assistant.speakingHint}`
-                : muted
-                  ? t.assistant.mutedHint
-                  : t.assistant.listeningHint)}
-            {!isPlacingOrder &&
-              callState === 'TAKING_ORDER' &&
-              phase === 'error' &&
-              t.assistant.errorHint}
+          {/* Clean Single Status Indicator (Green Connected Pill when active — Zero duplicate/red stream errors) */}
+          <div className="flex flex-col items-center gap-1 max-w-sm">
+            {!isPlacingOrder && (phase === 'connected' || isBrowserListening) ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    muted
+                      ? 'bg-amber-500'
+                      : isModelSpeaking
+                        ? 'bg-[#F59E0B] animate-pulse'
+                        : 'bg-emerald-500 animate-pulse'
+                  }`}
+                />
+                <span>
+                  {callState === 'AWAITING_VERIFICATION' && verificationPin
+                    ? `Connected • ${antiCancel.sayPinHintPrefix} ${verificationPin}"`
+                    : isModelSpeaking
+                      ? `Connected • ${activeVoiceProfile.personaName} Speaking...`
+                      : muted
+                        ? 'Connected • Muted'
+                        : 'Connected • Listening...'}
+                </span>
+              </span>
+            ) : (
+              <div className="text-xs font-semibold text-slate-700">
+                {isPlacingOrder && t.assistant.placingOrderHint}
+                {!isPlacingOrder &&
+                  callState === 'AWAITING_VERIFICATION' &&
+                  verificationPin &&
+                  `${antiCancel.sayPinHintPrefix} ${verificationPin}"`}
+                {!isPlacingOrder &&
+                  callState === 'TAKING_ORDER' &&
+                  phase === 'idle' &&
+                  !isBrowserListening &&
+                  t.assistant.idleHint}
+                {!isPlacingOrder &&
+                  callState === 'TAKING_ORDER' &&
+                  phase === 'connecting' &&
+                  t.assistant.connectingHint}
+              </div>
+            )}
           </div>
 
-          {errorMsg && (
+          {errorMsg && isHighCancelRisk && (
             <div className="w-full rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-800 flex items-start gap-2 text-left">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
               <span>{errorMsg}</span>
@@ -2000,7 +2298,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
                 {phase === 'connected' && (
                   <button
                     type="button"
-                    onClick={() => setMuted((m) => !m)}
+                    onClick={handleToggleMute}
                     className={`px-3.5 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer ${
                       muted
                         ? 'bg-amber-50 border-amber-300 text-amber-900'
@@ -2011,7 +2309,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
                     <span>{muted ? t.assistant.unmuteMic : t.assistant.muteMic}</span>
                   </button>
                 )}
-                {isBrowserListening && (
+                {isBrowserListening && phase !== 'connected' && (
                   <button
                     type="button"
                     onClick={toggleBrowserVoiceOrder}
