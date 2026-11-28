@@ -501,7 +501,50 @@ async function startServer() {
     }
   });
 
-  // 6. Real-Human Speech Generation via Gemini Native TTS (gemini-2.5-flash-preview-tts / gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts)
+  // Helper: Strip markdown symbols (*, #, _, `, ~, >), HTML/SSML tags, and emojis before TTS
+  function sanitizeTextForSpeech(raw: string): string {
+    return raw
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+      .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, ' ')
+      .replace(/[*#_`~>|]+/g, ' ')
+      .replace(/^\s*[-•·]\s+/gm, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  // Helper: Wrap raw 16-bit LE PCM from Gemini TTS in a 44-byte RIFF/WAVE header so it plays cleanly everywhere
+  function wrapPcm16AsWav(pcmBuffer: Buffer, sampleRate = 24000, numChannels = 1): Buffer {
+    if (
+      pcmBuffer.length >= 12 &&
+      pcmBuffer[0] === 0x52 && // R
+      pcmBuffer[1] === 0x49 && // I
+      pcmBuffer[2] === 0x46 && // F
+      pcmBuffer[3] === 0x46 // F
+    ) {
+      return pcmBuffer;
+    }
+    const bitsPerSample = 16;
+    const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+    const blockAlign = (numChannels * bitsPerSample) / 8;
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0, 'ascii');
+    header.writeUInt32LE(36 + pcmBuffer.length, 4);
+    header.write('WAVE', 8, 'ascii');
+    header.write('fmt ', 12, 'ascii');
+    header.writeUInt32LE(16, 16); // Subchunk1Size for PCM
+    header.writeUInt16LE(1, 20); // AudioFormat = 1 (PCM)
+    header.writeUInt16LE(numChannels, 22);
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(byteRate, 28);
+    header.writeUInt16LE(blockAlign, 32);
+    header.writeUInt16LE(bitsPerSample, 34);
+    header.write('data', 36, 'ascii');
+    header.writeUInt32LE(pcmBuffer.length, 40);
+    return Buffer.concat([header, pcmBuffer]);
+  }
+
+  // 6. Real-Human Speech Generation via Gemini Native TTS (gemini-2.5-flash-preview-tts primary, WAV output)
   app.post('/api/ai/tts', async (req, res) => {
     const ai = getGeminiClient('v1beta');
     if (!ai) {
@@ -512,12 +555,12 @@ async function startServer() {
       return;
     }
 
-    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    const rawText = typeof req.body?.text === 'string' ? req.body.text : '';
+    const cleanPlainText = sanitizeTextForSpeech(rawText);
     const requestedVoice =
       typeof req.body?.voiceName === 'string' && VALID_VOICES.has(req.body.voiceName)
         ? req.body.voiceName
-        : 'Kore';
-    const preferPreviewTts = Boolean(req.body?.preferPreviewTts);
+        : 'Puck';
     const langInfo = getLanguageDirective(req.body?.language);
     const baseStyle =
       typeof req.body?.style === 'string' && req.body.style.trim().length > 0
@@ -525,22 +568,21 @@ async function startServer() {
         : 'Warm, natural, real-human Indian speaker with gentle smile, soft natural pacing, and zero robotic tone.';
     const style = `${baseStyle} Speak clearly in natural ${langInfo.label}.`;
 
-    if (!text) {
+    if (!cleanPlainText) {
       res.status(400).json({ error: 'Text is required for speech generation.' });
       return;
     }
 
     const trySynthesize = async (modelId: string) => {
       const isPreviewModel = modelId === TTS_PREVIEW_MODEL;
-      const cleanPlainText = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
       const contents = isPreviewModel
-        ? `Say warmly and naturally in ${langInfo.label} like a friendly Indian neighborhood helper: ${cleanPlainText}`
+        ? `Say warmly and naturally in ${langInfo.label} with a friendly, clear human Indian voice (read only the spoken message, no stage directions): ${cleanPlainText}`
         : [
             {
               role: 'user' as const,
               parts: [
                 {
-                  text,
+                  text: cleanPlainText,
                   speechMetadata: { style },
                 },
               ],
@@ -564,16 +606,43 @@ async function startServer() {
       if (!base64Audio) {
         throw new Error(`No audio returned from ${modelId}`);
       }
-      const rawMime = inlineData?.mimeType || (isPreviewModel ? 'audio/L16;codec=pcm;rate=24000' : 'audio/wav');
-      return { base64Audio, mimeType: rawMime, modelId };
+
+      const rawMime =
+        inlineData?.mimeType || (isPreviewModel ? 'audio/L16;codec=pcm;rate=24000' : 'audio/wav');
+      const rawBuffer: Buffer = Buffer.from(base64Audio, 'base64');
+      const lowerMime = rawMime.toLowerCase();
+      const isMp3OrOgg = lowerMime.includes('mpeg') || lowerMime.includes('mp3') || lowerMime.includes('ogg');
+
+      let finalBuffer: Buffer = rawBuffer;
+      let finalMime = rawMime;
+
+      if (!isMp3OrOgg) {
+        const rateMatch = rawMime.match(/rate=(\d+)/i);
+        const sampleRate = rateMatch
+          ? Math.max(8000, Math.min(48000, parseInt(rateMatch[1], 10)))
+          : 24000;
+        finalBuffer = wrapPcm16AsWav(rawBuffer, sampleRate, 1);
+        finalMime = 'audio/wav';
+      }
+
+      return {
+        audioBuffer: finalBuffer,
+        base64Audio: finalBuffer.toString('base64'),
+        mimeType: finalMime,
+        modelId,
+      };
     };
 
     try {
-      const modelOrder = preferPreviewTts
-        ? [TTS_PREVIEW_MODEL, TTS_LITE_MODEL, TTS_MODEL]
-        : [TTS_LITE_MODEL, TTS_MODEL, TTS_PREVIEW_MODEL];
+      // Prioritize gemini-2.5-flash-preview-tts first for consistent natural voices across all devices
+      const modelOrder = [TTS_PREVIEW_MODEL, TTS_LITE_MODEL, TTS_MODEL];
 
-      let result: { base64Audio: string; mimeType: string; modelId: string } | null = null;
+      let result: {
+        audioBuffer: Buffer;
+        base64Audio: string;
+        mimeType: string;
+        modelId: string;
+      } | null = null;
       let lastErr: unknown = null;
       for (const modelId of modelOrder) {
         try {
@@ -586,6 +655,13 @@ async function startServer() {
 
       if (!result) {
         throw lastErr ?? new Error('Human speech synthesis failed');
+      }
+
+      if (req.query?.format === 'wav') {
+        res.setHeader('Content-Type', result.mimeType);
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(result.audioBuffer);
+        return;
       }
 
       res.json({

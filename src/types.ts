@@ -196,7 +196,7 @@ export interface KhataCustomer {
 export type AIEngineMode = 'auto' | 'local';
 export type AppLanguage = 'en-IN' | 'hi-Latn' | 'hi-IN' | 'bn-IN' | 'mr-IN';
 export type SpeechLang = 'en-IN' | 'hi-IN' | 'bn-IN' | 'mr-IN';
-export type AssistantVoiceName = 'Kore' | 'Puck' | 'Zephyr' | 'Charon';
+export type AssistantVoiceName = 'Kore' | 'Aoede' | 'Puck' | 'Zephyr' | 'Charon' | 'Fenrir';
 export type ActiveTab =
   | 'customer'
   | 'merchant'

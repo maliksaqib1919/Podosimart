@@ -386,37 +386,130 @@ export interface HumanSpeechResult {
   model: string;
 }
 
+/**
+ * Strips markdown symbols (*, #, _, `, ~, >), HTML/SSML tags, links, and emojis
+ * before sending text to Gemini TTS so spoken audio is always clean and natural.
+ */
+export function sanitizeTextForSpeech(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[\p{Extended_Pictographic}\p{Emoji_Presentation}\uFE0F\u200D]/gu, ' ')
+    .replace(/[*#_`~>|]+/g, ' ')
+    .replace(/^\s*[-•·]\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export async function synthesizeHumanSpeech(
   text: string,
-  voiceName: 'Kore' | 'Aoede' | 'Puck' | 'Zephyr' | 'Charon' = 'Puck',
+  voiceName: 'Kore' | 'Aoede' | 'Puck' | 'Zephyr' | 'Charon' | 'Fenrir' = 'Puck',
   style?: string,
   language: AppLanguage = 'hi-Latn',
-  preferPreviewTts = false,
+  preferPreviewTts = true,
 ): Promise<HumanSpeechResult> {
-  const res = await fetch('/api/ai/tts', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voiceName, style, language, preferPreviewTts }),
-  });
-
-  const data = (await res.json().catch(() => ({}))) as {
-    audioBase64?: string;
-    mimeType?: string;
-    voiceName?: string;
-    model?: string;
-    error?: string;
-  };
-
-  if (!res.ok || !data.audioBase64) {
-    throw new Error(data.error || `Human voice generation failed (HTTP ${res.status})`);
+  const cleanText = sanitizeTextForSpeech(text);
+  if (!cleanText) {
+    throw new Error('No speakable text provided');
   }
 
-  return {
-    audioBase64: data.audioBase64,
-    mimeType: data.mimeType ?? 'audio/wav',
-    voiceName: data.voiceName ?? voiceName,
-    model: data.model ?? 'gemini-3.8-flash-tts',
-  };
+  // Primary: Backend /api/ai/tts route using server GEMINI_API_KEY via @google/genai (returns WAV)
+  try {
+    const res = await fetch('/api/ai/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: cleanText,
+        voiceName,
+        style,
+        language,
+        preferPreviewTts,
+      }),
+    });
+
+    if (res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        audioBase64?: string;
+        mimeType?: string;
+        voiceName?: string;
+        model?: string;
+      };
+      if (data.audioBase64) {
+        return {
+          audioBase64: data.audioBase64,
+          mimeType: data.mimeType ?? 'audio/wav',
+          voiceName: data.voiceName ?? voiceName,
+          model: data.model ?? 'gemini-2.5-flash-preview-tts',
+        };
+      }
+    }
+  } catch {
+    // Fall through to direct Gemini REST TTS if running as static SPA with client key
+  }
+
+  // Secondary (static SPA deployment fallback): Direct Gemini 2.5 Flash Preview TTS REST call
+  const clientKey = resolveClientGeminiApiKey();
+  if (clientKey) {
+    const langLabel =
+      language === 'en-IN'
+        ? 'Indian English'
+        : language === 'hi-IN'
+          ? 'Hindi'
+          : language === 'bn-IN'
+            ? 'Bengali'
+            : language === 'mr-IN'
+              ? 'Marathi'
+              : 'Hinglish';
+
+    const directRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(clientKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: `Say warmly and naturally in ${langLabel} with a friendly, clear human Indian voice (read only the spoken message): ${cleanText}`,
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName },
+              },
+            },
+          },
+        }),
+      },
+    );
+
+    if (directRes.ok) {
+      const directData = (await directRes.json().catch(() => ({}))) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ inlineData?: { data?: string; mimeType?: string } }>;
+          };
+        }>;
+      };
+      const inlineData = directData.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      if (inlineData?.data) {
+        return {
+          audioBase64: inlineData.data,
+          mimeType: inlineData.mimeType ?? 'audio/L16;codec=pcm;rate=24000',
+          voiceName,
+          model: 'gemini-2.5-flash-preview-tts',
+        };
+      }
+    }
+  }
+
+  throw new Error('Gemini TTS audio unavailable');
 }
 
 export async function scanParchiWithAI(

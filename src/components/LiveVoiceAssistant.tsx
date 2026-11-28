@@ -118,7 +118,9 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const isHighCancelRisk = isProfileHighCancelRisk(activeProfile.id);
   const canUseKhata = activeProfile.verified && !isHighCancelRisk;
 
-  const selectedVoice: AssistantVoiceName = settings.assistantVoice ?? 'Puck';
+  const rawSelectedVoice: AssistantVoiceName = settings.assistantVoice ?? 'Puck';
+  const selectedVoice: AssistantVoiceName =
+    rawSelectedVoice === 'Zephyr' ? 'Kore' : rawSelectedVoice;
   const activeVoiceProfile = useMemo(
     () =>
       ASSISTANT_VOICE_PROFILES.find((p) => p.voiceName === selectedVoice) ??
@@ -169,6 +171,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const wsConnectTimeoutRef = useRef<number | null>(null);
   const handsFreeRestartTimerRef = useRef<number | null>(null);
   const handsFreeSpeakFallbackRef = useRef<number | null>(null);
+  const wsEchoReleaseTimerRef = useRef<number | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const mutedRef = useRef<boolean>(false);
@@ -347,14 +350,15 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
   const stopAllPlayback = useCallback(() => {
     try {
-      stopHumanSpeech();
+      if (wsEchoReleaseTimerRef.current !== null) {
+        window.clearTimeout(wsEchoReleaseTimerRef.current);
+        wsEchoReleaseTimerRef.current = null;
+      }
     } catch {
-      // Ignore
+      wsEchoReleaseTimerRef.current = null;
     }
     try {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-      }
+      stopHumanSpeech();
     } catch {
       // Ignore
     }
@@ -529,11 +533,13 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   );
 
   const speakAssistantLine = useCallback(
-    (line: string, preferFast = false, onFinished?: () => void) => {
+    (line: string, _preferFast = false, onFinished?: () => void) => {
       if (isEndingCallRef.current) {
         onFinished?.();
         return;
       }
+      // Strictly pause/stop SpeechRecognition BEFORE generating/playing AI audio to eliminate mobile echo loop
+      stopBrowserRecognitionOnly();
       stopAllPlayback();
       isModelSpeakingRef.current = true;
       setIsModelSpeaking(true);
@@ -542,7 +548,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         style: personaRef.current.stylePrompt,
         lang: speechLangRef.current,
         appLanguage: languageRef.current,
-        preferBrowserFast: preferFast,
+        preferPreviewTts: true,
         onComplete: () => {
           isModelSpeakingRef.current = false;
           if (!isEndingCallRef.current) {
@@ -552,7 +558,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         },
       });
     },
-    [stopAllPlayback],
+    [stopAllPlayback, stopBrowserRecognitionOnly],
   );
 
   // Forward refs to allow mutually recursive hands-free listeners + turns without stale closures
@@ -563,12 +569,12 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   );
 
   /**
-   * Speaks an assistant line and, if the user is in continuous Hands-Free Call Mode,
-   * automatically resumes listening once speaking finishes (with a dynamic safety timer
-   * so mobile Chrome never gets stuck if speechSynthesis.onend does not fire).
+   * Speaks an assistant line via Gemini TTS WAV/AudioContext and, if the user is in continuous
+   * Hands-Free Call Mode, keeps SpeechRecognition strictly paused until audio `onended` fires,
+   * then resumes listening after a short acoustic echo-settle delay.
    */
   const speakLineWithHandsFreeResume = useCallback(
-    (line: string, preferFast = true) => {
+    (line: string, preferFast = false) => {
       stopBrowserRecognitionOnly();
       if (isEndingCallRef.current || isOrderConfirmedRef.current) return;
 
@@ -590,13 +596,15 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
           !mutedRef.current &&
           callStageRef.current === 'TAKING_ORDER'
         ) {
+          // 320ms mobile acoustic echo-settle delay after audio `onended` before reopening mic
           handsFreeRestartTimerRef.current = window.setTimeout(() => {
             startHandsFreeOrderListenerRef.current();
-          }, 240);
+          }, 320);
         }
       };
 
-      const fallbackMs = Math.min(8200, Math.max(3600, line.length * 85));
+      // Generous ceiling so Gemini TTS fetch + full playback never gets cut off early
+      const fallbackMs = Math.min(18000, Math.max(9500, line.length * 130));
       handsFreeSpeakFallbackRef.current = window.setTimeout(
         () => resumeIfHandsFree(true),
         fallbackMs,
@@ -711,22 +719,22 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
           suppressWsMicRef.current = false;
           return;
         }
-        // Short 220ms echo-settle delay then open hands-free SpeechRecognition
+        // 320ms mobile acoustic echo-settle delay after audio `onended`, then open SpeechRecognition
         pinRestartTimerRef.current = window.setTimeout(() => {
           const startedLocalRec = startHandsFreePinListenerRef.current();
           // Keep WS mic suppressed while browser SpeechRecognition is active (avoids double-trigger);
           // if SpeechRecognition is unavailable/blocked, seamlessly fall back to WS inputTranscript
           suppressWsMicRef.current = startedLocalRec;
-        }, 220);
+        }, 320);
       };
 
-      // Dynamic fallback timer based on readback length so we never cut off the spoken PIN early
-      const fallbackMs = Math.min(10500, Math.max(6800, readbackLine.length * 90));
+      // Generous fallback timer so Gemini TTS fetch + full PIN readback never gets cut off early
+      const fallbackMs = Math.min(18000, Math.max(10000, readbackLine.length * 130));
       pinListenFallbackTimerRef.current = window.setTimeout(
         () => beginListeningForPin(true),
         fallbackMs,
       );
-      speakAssistantLine(readbackLine, true, () => beginListeningForPin(false));
+      speakAssistantLine(readbackLine, false, () => beginListeningForPin(false));
     },
     [appendTranscript, speakAssistantLine, stopAllPlayback, stopBrowserRecognitionOnly],
   );
@@ -840,14 +848,15 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       }
     };
 
-    // Strict 3-second fallback so even if speechSynthesis.onend never fires, endCall() still triggers
-    speechTimeoutRef.current = window.setTimeout(finishAndOpenTracker, 3000);
+    // Safety fallback so endCall() always triggers cleanly after Gemini TTS finishes or times out
+    speechTimeoutRef.current = window.setTimeout(finishAndOpenTracker, 7500);
 
     void playHumanSpeech(confirmSentence, {
       voiceName: personaRef.current.voiceName,
+      style: personaRef.current.stylePrompt,
       lang: speechLangRef.current,
       appLanguage: languageRef.current,
-      preferBrowserFast: true,
+      preferPreviewTts: true,
       onComplete: finishAndOpenTracker,
     });
   }, [
@@ -917,18 +926,18 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
             pinRestartTimerRef.current = window.setTimeout(() => {
               const startedLocalRec = startHandsFreePinListenerRef.current();
               suppressWsMicRef.current = startedLocalRec;
-            }, 220);
+            }, 320);
           } else {
             suppressWsMicRef.current = false;
           }
         };
 
-        const retryFallbackMs = Math.min(8500, Math.max(5200, retryLine.length * 90));
+        const retryFallbackMs = Math.min(16000, Math.max(9000, retryLine.length * 130));
         pinListenFallbackTimerRef.current = window.setTimeout(
           () => resumePinListening(true),
           retryFallbackMs,
         );
-        speakAssistantLine(retryLine, true, () => resumePinListening(false));
+        speakAssistantLine(retryLine, false, () => resumePinListening(false));
       }
     },
     [
@@ -944,13 +953,13 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   /**
    * Automatically starts and keeps SpeechRecognition actively listening while in AWAITING_PIN,
    * intercepting EVERY interim and final transcript locally via `doesTranscriptMatchPin`.
-   * Returns `true` if browser SpeechRecognition started cleanly, or `false` if unavailable
-   * (allowing an active Gemini Live WS session to take over PIN listening seamlessly).
+   * Never opens while AI audio is playing (`isModelSpeakingRef.current`).
    */
   const startHandsFreePinListener = useCallback((): boolean => {
     if (
       isEndingCallRef.current ||
       isOrderConfirmedRef.current ||
+      isModelSpeakingRef.current ||
       callStageRef.current !== 'AWAITING_PIN' ||
       !activePinRef.current
     ) {
@@ -1115,13 +1124,32 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       src.connect(gainNode);
       gainNode.connect(outCtx.destination);
 
+      if (wsEchoReleaseTimerRef.current !== null) {
+        window.clearTimeout(wsEchoReleaseTimerRef.current);
+        wsEchoReleaseTimerRef.current = null;
+      }
+
       activeOutputSourcesRef.current.add(src);
+      isModelSpeakingRef.current = true;
+      suppressWsMicRef.current = true;
       setIsModelSpeaking(true);
 
       src.onended = () => {
         activeOutputSourcesRef.current.delete(src);
         if (activeOutputSourcesRef.current.size === 0 && !isEndingCallRef.current) {
+          isModelSpeakingRef.current = false;
           setIsModelSpeaking(false);
+          // Hold WS mic briefly after audio finishes to prevent mobile speaker echo feedback
+          wsEchoReleaseTimerRef.current = window.setTimeout(() => {
+            wsEchoReleaseTimerRef.current = null;
+            if (
+              activeOutputSourcesRef.current.size === 0 &&
+              !isEndingCallRef.current &&
+              callStageRef.current === 'TAKING_ORDER'
+            ) {
+              suppressWsMicRef.current = false;
+            }
+          }, 280);
         }
       };
 

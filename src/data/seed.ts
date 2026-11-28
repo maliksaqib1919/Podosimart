@@ -638,17 +638,17 @@ export const ASSISTANT_VOICE_PROFILES: AssistantVoiceProfile[] = [
     stylePrompt:
       'Friendly, approachable real-human young Indian assistant speaking lively, natural conversational speech like a helpful neighborhood friend, relaxed cadence, natural warmth, never robotic.',
     sampleGreeting:
-      'Namaste ji! <breath> Main Nayan bol raha hoon PadosiMart se. Boliye, aaj doodh, bread ya rashan mein kya bhejna hai?',
+      'Namaste ji! Main Nayan bol raha hoon PadosiMart se. Boliye, aaj doodh, bread ya rashan mein kya bhejna hai?',
   },
   {
-    voiceName: 'Zephyr',
+    voiceName: 'Kore',
     personaName: 'Meera',
     gender: 'Female',
     toneLabel: 'Soft & Polite',
     stylePrompt:
       'Gentle, calm, soft-spoken real-human Indian woman speaking polite, warm conversational speech with clear diction, natural human pauses, and genuine care.',
     sampleGreeting:
-      'Namaste ji, main Meera hoon. <breath> Aap aaram se boliye, main aapki PadosiMart list abhi taiyaar kar deti hoon.',
+      'Namaste ji, main Meera hoon. Aap aaram se boliye, main aapki PadosiMart list abhi taiyaar kar deti hoon.',
   },
   {
     voiceName: 'Charon',
@@ -658,7 +658,7 @@ export const ASSISTANT_VOICE_PROFILES: AssistantVoiceProfile[] = [
     stylePrompt:
       'Deep, grounded, trustworthy real-human Indian man speaking warm conversational speech like an experienced local Kirana advisor, steady human rhythm, natural breaths, reassuring tone.',
     sampleGreeting:
-      'Namaste ji! <breath> Main Vikram bol raha hoon. Aapki dukan aur pados ke orders ka poora hisaab main sambhal loonga.',
+      'Namaste ji! Main Vikram bol raha hoon. Aapki dukan aur pados ke orders ka poora hisaab main sambhal loonga.',
   },
 ];
 

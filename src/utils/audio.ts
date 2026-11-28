@@ -1,11 +1,13 @@
 import { ASSISTANT_VOICE_PROFILES } from '../data/seed';
 import type { AppLanguage, AssistantVoiceName, Order, ShopSplitOrder, SpeechLang } from '../types';
-import { synthesizeHumanSpeech } from './aiClient';
+import { sanitizeTextForSpeech, synthesizeHumanSpeech } from './aiClient';
 
 let activeHumanAudioEl: HTMLAudioElement | null = null;
+let activeHumanAudioUrl: string | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 let activePlaybackSource: AudioBufferSourceNode | null = null;
 let activePlaybackFinishTimer: number | null = null;
+let speechGenerationSeq = 0;
 let unlockListenerBound = false;
 
 function getAudioContextCtor(): (typeof AudioContext) | null {
@@ -49,40 +51,6 @@ if (typeof window !== 'undefined' && !unlockListenerBound) {
   window.addEventListener('keydown', unlockOnce, { passive: true });
 }
 
-const ROBOTIC_VOICE_BLOCKLIST = [
-  'fred',
-  'albert',
-  'zarvox',
-  'bad news',
-  'good news',
-  'bells',
-  'boing',
-  'bubbles',
-  'cellos',
-  'deranged',
-  'hysterical',
-  'organ',
-  'trinoids',
-  'whisper',
-  'ralph',
-  'junior',
-  'kathy',
-  'bahh',
-  'superstar',
-  'wobble',
-  'jester',
-  'espeak',
-  'eloquence',
-  'eddy',
-  'flo',
-  'grandma',
-  'grandpa',
-  'reed',
-  'rocko',
-  'sandy',
-  'shelley',
-];
-
 function appLanguageToSpeechLang(lang: AppLanguage = 'hi-Latn'): SpeechLang {
   switch (lang) {
     case 'en-IN':
@@ -98,13 +66,28 @@ function appLanguageToSpeechLang(lang: AppLanguage = 'hi-Latn'): SpeechLang {
   }
 }
 
+function revokeActiveAudioUrl(): void {
+  if (activeHumanAudioUrl) {
+    try {
+      URL.revokeObjectURL(activeHumanAudioUrl);
+    } catch {
+      // Ignore revoke errors
+    }
+    activeHumanAudioUrl = null;
+  }
+}
+
 export function stopHumanSpeech(): void {
+  speechGenerationSeq += 1;
+
   if (activePlaybackFinishTimer !== null) {
     window.clearTimeout(activePlaybackFinishTimer);
     activePlaybackFinishTimer = null;
   }
   if (activeHumanAudioEl) {
     try {
+      activeHumanAudioEl.onended = null;
+      activeHumanAudioEl.onerror = null;
       activeHumanAudioEl.pause();
       activeHumanAudioEl.currentTime = 0;
     } catch {
@@ -112,6 +95,8 @@ export function stopHumanSpeech(): void {
     }
     activeHumanAudioEl = null;
   }
+  revokeActiveAudioUrl();
+
   if (activePlaybackSource) {
     try {
       activePlaybackSource.onended = null;
@@ -121,13 +106,6 @@ export function stopHumanSpeech(): void {
       // Ignore already stopped source
     }
     activePlaybackSource = null;
-  }
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // Ignore
-    }
   }
 }
 
@@ -305,21 +283,14 @@ export function pcm16Base64ToFloat32(base64: string): Float32Array {
 }
 
 /**
- * Decodes and plays Gemini TTS audio via the shared gesture-unlocked AudioContext,
- * seamlessly handling both complete WAV/MP3 containers (gemini-3.8-*-tts) and
- * raw 24kHz 16-bit LE PCM (gemini-2.5-flash-preview-tts) regardless of hardware sample rate.
+ * Wraps raw 16-bit LE PCM bytes in a standard 44-byte RIFF/WAVE header if they do not
+ * already carry a RIFF/MP3/OGG container, ensuring identical crisp playback via both
+ * AudioContext and HTML5 Audio across Android, iPhone, Windows, and Mac.
  */
-async function playGeminiAudioViaContext(
-  base64Audio: string,
+function ensurePlayableAudioContainer(
+  bytes: Uint8Array,
   mimeType: string,
-  onComplete?: () => void,
-): Promise<void> {
-  const binary = atob(base64Audio);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-
+): { bytes: Uint8Array; mimeType: string } {
   const hasRiffHeader =
     bytes.length >= 12 &&
     bytes[0] === 0x52 &&
@@ -327,39 +298,148 @@ async function playGeminiAudioViaContext(
     bytes[2] === 0x46 &&
     bytes[3] === 0x46;
 
-  const isRawPcm =
-    !hasRiffHeader &&
-    (mimeType.toLowerCase().includes('pcm') || mimeType.toLowerCase().includes('l16'));
+  const lowerMime = mimeType.toLowerCase();
+  const isCompressed =
+    lowerMime.includes('mpeg') || lowerMime.includes('mp3') || lowerMime.includes('ogg');
+
+  if (hasRiffHeader || isCompressed) {
+    return { bytes, mimeType: hasRiffHeader ? 'audio/wav' : mimeType };
+  }
+
+  const rateMatch = mimeType.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch
+    ? Math.max(8000, Math.min(48000, parseInt(rateMatch[1], 10)))
+    : 24000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+
+  const wavBuffer = new ArrayBuffer(44 + bytes.byteLength);
+  const view = new DataView(wavBuffer);
+  const out = new Uint8Array(wavBuffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i += 1) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + bytes.byteLength, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, numChannels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, byteRate, true);
+  view.setUint16(32, blockAlign, true);
+  view.setUint16(34, bitsPerSample, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, bytes.byteLength, true);
+  out.set(bytes, 44);
+
+  return { bytes: out, mimeType: 'audio/wav' };
+}
+
+/**
+ * Plays a playable WAV/MP3 Blob via standard HTML5 Audio element.
+ */
+async function playAudioBytesViaHtmlAudio(
+  bytes: Uint8Array,
+  mimeType: string,
+  expectedSeq: number,
+  onComplete?: () => void,
+): Promise<void> {
+  if (speechGenerationSeq !== expectedSeq) {
+    onComplete?.();
+    return;
+  }
+
+  const blob = new Blob([bytes as unknown as BlobPart], { type: mimeType });
+  const objectUrl = URL.createObjectURL(blob);
+  revokeActiveAudioUrl();
+  activeHumanAudioUrl = objectUrl;
+
+  const audio = new Audio(objectUrl);
+  audio.preload = 'auto';
+  activeHumanAudioEl = audio;
+
+  await new Promise<void>((resolve, reject) => {
+    let done = false;
+    const finishOnce = () => {
+      if (done) return;
+      done = true;
+      if (activePlaybackFinishTimer !== null) {
+        window.clearTimeout(activePlaybackFinishTimer);
+        activePlaybackFinishTimer = null;
+      }
+      if (activeHumanAudioEl === audio) {
+        activeHumanAudioEl = null;
+      }
+      if (activeHumanAudioUrl === objectUrl) {
+        revokeActiveAudioUrl();
+      } else {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {
+          // Ignore
+        }
+      }
+      onComplete?.();
+      resolve();
+    };
+
+    audio.onended = finishOnce;
+    audio.onerror = () => {
+      if (done) return;
+      done = true;
+      if (activeHumanAudioEl === audio) activeHumanAudioEl = null;
+      revokeActiveAudioUrl();
+      reject(new Error('HTML5 Audio playback failed'));
+    };
+
+    void audio.play().catch((err) => {
+      if (done) return;
+      done = true;
+      if (activeHumanAudioEl === audio) activeHumanAudioEl = null;
+      revokeActiveAudioUrl();
+      reject(err);
+    });
+  });
+}
+
+/**
+ * Decodes and plays Gemini TTS audio via the gesture-unlocked AudioContext (primary,
+ * best across iOS Safari, Android Chrome, Windows, and Mac) with automatic fallback
+ * to standard HTML5 Audio Blob playback. Fires `onComplete` strictly on `onended`.
+ */
+async function playGeminiAudioBuffer(
+  base64Audio: string,
+  mimeType: string,
+  expectedSeq: number,
+  onComplete?: () => void,
+): Promise<void> {
+  if (speechGenerationSeq !== expectedSeq) {
+    onComplete?.();
+    return;
+  }
+
+  const binary = atob(base64Audio);
+  const rawBytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    rawBytes[i] = binary.charCodeAt(i);
+  }
+
+  const { bytes: playableBytes, mimeType: playableMime } = ensurePlayableAudioContainer(
+    rawBytes,
+    mimeType,
+  );
 
   const ctx = ensureUnlockedAudioContext();
-
   if (!ctx) {
-    // Fallback to HTMLAudioElement for WAV containers when Web Audio is unavailable
-    const audio = new Audio(`data:${mimeType};base64,${base64Audio}`);
-    activeHumanAudioEl = audio;
-    await new Promise<void>((resolve, reject) => {
-      let done = false;
-      const finishOnce = () => {
-        if (done) return;
-        done = true;
-        if (activeHumanAudioEl === audio) activeHumanAudioEl = null;
-        onComplete?.();
-        resolve();
-      };
-      audio.onended = finishOnce;
-      audio.onerror = () => {
-        if (done) return;
-        done = true;
-        if (activeHumanAudioEl === audio) activeHumanAudioEl = null;
-        reject(new Error('HTMLAudio playback failed'));
-      };
-      void audio.play().catch((err) => {
-        if (done) return;
-        done = true;
-        if (activeHumanAudioEl === audio) activeHumanAudioEl = null;
-        reject(err);
-      });
-    });
+    await playAudioBytesViaHtmlAudio(playableBytes, playableMime, expectedSeq, onComplete);
     return;
   }
 
@@ -367,26 +447,19 @@ async function playGeminiAudioViaContext(
     await ctx.resume().catch(() => {});
   }
 
-  const rateMatch = mimeType.match(/rate=(\d+)/i);
-  const sampleRate = rateMatch ? Math.max(8000, Math.min(48000, parseInt(rateMatch[1], 10))) : 24000;
-
   let audioBuffer: AudioBuffer;
-  if (isRawPcm) {
-    const sampleCount = Math.floor(bytes.byteLength / 2);
-    if (sampleCount === 0) {
-      throw new Error('Empty PCM audio buffer');
-    }
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const float32 = new Float32Array(sampleCount);
-    for (let i = 0; i < sampleCount; i += 1) {
-      float32[i] = view.getInt16(i * 2, true) / 32768;
-    }
-    // Web Audio automatically resamples a 24kHz buffer to the AudioContext's output sampleRate
-    audioBuffer = ctx.createBuffer(1, float32.length, sampleRate);
-    audioBuffer.copyToChannel(float32, 0);
-  } else {
-    const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  try {
+    const copy = new ArrayBuffer(playableBytes.byteLength);
+    new Uint8Array(copy).set(playableBytes);
     audioBuffer = await ctx.decodeAudioData(copy);
+  } catch {
+    await playAudioBytesViaHtmlAudio(playableBytes, playableMime, expectedSeq, onComplete);
+    return;
+  }
+
+  if (speechGenerationSeq !== expectedSeq) {
+    onComplete?.();
+    return;
   }
 
   await new Promise<void>((resolve) => {
@@ -415,7 +488,7 @@ async function playGeminiAudioViaContext(
       resolve();
     };
 
-    const maxWaitMs = Math.max(2500, Math.ceil(audioBuffer.duration * 1000) + 1400);
+    const maxWaitMs = Math.max(2500, Math.ceil(audioBuffer.duration * 1000) + 1500);
     activePlaybackFinishTimer = window.setTimeout(finishOnce, maxWaitMs);
 
     src.onended = finishOnce;
@@ -423,181 +496,16 @@ async function playGeminiAudioViaContext(
   });
 }
 
-function isRoboticVoice(voice: SpeechSynthesisVoice): boolean {
-  const nameLower = voice.name.toLowerCase();
-  return ROBOTIC_VOICE_BLOCKLIST.some((bad) => nameLower.includes(bad));
-}
-
-function loadSpeechVoices(): Promise<SpeechSynthesisVoice[]> {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    return Promise.resolve([]);
-  }
-  const immediate = window.speechSynthesis.getVoices();
-  if (immediate && immediate.length > 0) {
-    return Promise.resolve(immediate);
-  }
-  return new Promise((resolve) => {
-    let settled = false;
-    const done = () => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      resolve(window.speechSynthesis.getVoices() || []);
-    };
-    const timer = window.setTimeout(done, 350);
-    try {
-      window.speechSynthesis.onvoiceschanged = done;
-    } catch {
-      done();
-    }
-  });
-}
-
 /**
- * Ranks available browser SpeechSynthesis voices by human naturalness for Indian languages,
- * explicitly rejecting robotic system voices (Fred, Albert, Zarvox, Bad News, etc.).
- */
-function pickNaturalIndianVoice(
-  voices: SpeechSynthesisVoice[],
-  lang: SpeechLang,
-): SpeechSynthesisVoice | null {
-  if (!voices || voices.length === 0) return null;
-
-  const cleanVoices = voices.filter((v) => !isRoboticVoice(v));
-  const pool = cleanVoices.length > 0 ? cleanVoices : voices;
-
-  const target = lang.toLowerCase();
-  const base = target.split('-')[0];
-
-  const scoreVoice = (v: SpeechSynthesisVoice): number => {
-    const name = v.name.toLowerCase();
-    const vLang = v.lang.toLowerCase();
-    let score = 0;
-
-    // Language relevance
-    if (vLang === target) score += 70;
-    else if (vLang.startsWith(`${base}-`) || vLang === base) score += 48;
-    else if (vLang.includes('hi-in') || vLang.includes('en-in')) score += 32;
-    else if (vLang.startsWith('en-')) score += 12;
-
-    // Priority 1: Neural / Natural / Enhanced / Google voices
-    if (
-      name.includes('google हिन्दी') ||
-      name.includes('google hindi') ||
-      name.includes('microsoft swara') ||
-      name.includes('microsoft neerja') ||
-      name.includes('microsoft prabhat') ||
-      name.includes('microsoft madhur') ||
-      name.includes('google বাংলা') ||
-      name.includes('google मराठी')
-    ) {
-      score += 140;
-    } else if (
-      name.includes('google uk english female') ||
-      name.includes('google us english') ||
-      name.includes('natural') ||
-      name.includes('neural') ||
-      name.includes('online (natural)')
-    ) {
-      score += 110;
-    } else if (name.includes('google')) {
-      score += 85;
-    }
-
-    // Priority 2: High-quality macOS / iOS Indian & natural voices
-    if (
-      name.includes('lekha') ||
-      name.includes('rishi') ||
-      name.includes('veena') ||
-      name.includes('isha') ||
-      name.includes('neel') ||
-      name.includes('samantha') ||
-      name.includes('siri')
-    ) {
-      score += 95;
-    }
-    if (name.includes('enhanced') || name.includes('premium')) {
-      score += 35;
-    }
-
-    return score;
-  };
-
-  let best: SpeechSynthesisVoice | null = null;
-  let bestScore = -1;
-  for (const voice of pool) {
-    const sc = scoreVoice(voice);
-    if (sc > bestScore) {
-      bestScore = sc;
-      best = voice;
-    }
-  }
-  return best;
-}
-
-async function speakNaturalBrowserFallback(
-  text: string,
-  lang: SpeechLang = 'hi-IN',
-  options?: {
-    rate?: number;
-    pitch?: number;
-    maxWaitMs?: number;
-    onComplete?: () => void;
-  },
-): Promise<void> {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    options?.onComplete?.();
-    return;
-  }
-
-  const voices = await loadSpeechVoices();
-  const preferredVoice = pickNaturalIndianVoice(voices, lang);
-
-  await new Promise<void>((resolve) => {
-    let finished = false;
-    const finishOnce = () => {
-      if (finished) return;
-      finished = true;
-      window.clearTimeout(safetyTimer);
-      options?.onComplete?.();
-      resolve();
-    };
-
-    const cleaned = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    const estimatedMs = Math.min(9500, Math.max(3200, cleaned.length * 85));
-    const safetyTimer = window.setTimeout(finishOnce, options?.maxWaitMs ?? estimatedMs);
-
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(cleaned);
-      utterance.lang = preferredVoice?.lang || lang;
-      utterance.rate = options?.rate ?? 0.96;
-      utterance.pitch = options?.pitch ?? 1.02;
-      utterance.volume = 1.0;
-
-      if (preferredVoice) {
-        utterance.voice = preferredVoice;
-      }
-
-      utterance.onend = finishOnce;
-      utterance.onerror = finishOnce;
-
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      finishOnce();
-    }
-  });
-}
-
-/**
- * Plays natural, real-human speech synthesized via Gemini Native TTS (`/api/ai/tts`),
- * decoded cleanly through AudioContext (WAV or raw PCM), falling back gracefully
- * to ranked natural Indian browser voices (never robotic system voices).
+ * Plays natural, real-human speech synthesized exclusively via Gemini Native TTS
+ * (`gemini-2.5-flash-preview-tts` on `/api/ai/tts`), returned as playable WAV audio
+ * and played cleanly through AudioContext / HTML5 Audio across Android, iOS, Windows & Mac.
+ * Browser `window.speechSynthesis` is completely removed.
  */
 export async function playHumanSpeech(
   text: string,
   options?: {
-    voiceName?: AssistantVoiceName | 'Aoede';
+    voiceName?: AssistantVoiceName;
     style?: string;
     lang?: SpeechLang;
     appLanguage?: AppLanguage;
@@ -605,49 +513,49 @@ export async function playHumanSpeech(
     preferBrowserFast?: boolean;
     preferPreviewTts?: boolean;
   },
-): Promise<{ played: boolean; engine: 'gemini-tts' | 'browser'; error?: string }> {
+): Promise<{ played: boolean; engine: 'gemini-tts'; error?: string }> {
   if (typeof window === 'undefined') {
     options?.onComplete?.();
-    return { played: false, engine: 'browser' };
+    return { played: false, engine: 'gemini-tts' };
   }
 
-  const voiceName = options?.voiceName ?? 'Puck';
+  const cleanedText = sanitizeTextForSpeech(text);
+  if (!cleanedText) {
+    options?.onComplete?.();
+    return { played: false, engine: 'gemini-tts' };
+  }
+
+  const rawVoice = options?.voiceName ?? 'Puck';
+  // Migrate any legacy 'Zephyr' selection to Meera's 'Kore' voice cleanly
+  const voiceName: AssistantVoiceName = rawVoice === 'Zephyr' ? 'Kore' : rawVoice;
   const profile =
     ASSISTANT_VOICE_PROFILES.find((p) => p.voiceName === voiceName) ??
     ASSISTANT_VOICE_PROFILES[0];
   const style = options?.style ?? profile.stylePrompt;
-  const speechLang: SpeechLang =
-    options?.lang ?? appLanguageToSpeechLang(options?.appLanguage);
 
   stopHumanSpeech();
-
-  if (options?.preferBrowserFast) {
-    void speakNaturalBrowserFallback(text, speechLang, {
-      rate: 0.96,
-      pitch: 1.02,
-      onComplete: options?.onComplete,
-    });
-    return { played: true, engine: 'browser' };
-  }
+  const currentSeq = speechGenerationSeq;
 
   try {
     const res = await synthesizeHumanSpeech(
-      text,
+      cleanedText,
       voiceName,
       style,
       options?.appLanguage ?? 'hi-Latn',
-      Boolean(options?.preferPreviewTts),
+      true,
     );
-    await playGeminiAudioViaContext(res.audioBase64, res.mimeType, options?.onComplete);
+
+    if (speechGenerationSeq !== currentSeq) {
+      options?.onComplete?.();
+      return { played: false, engine: 'gemini-tts' };
+    }
+
+    await playGeminiAudioBuffer(res.audioBase64, res.mimeType, currentSeq, options?.onComplete);
     return { played: true, engine: 'gemini-tts' };
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'TTS unavailable';
-    await speakNaturalBrowserFallback(text, speechLang, {
-      rate: 0.96,
-      pitch: 1.02,
-      onComplete: options?.onComplete,
-    });
-    return { played: true, engine: 'browser', error: message };
+    const message = err instanceof Error ? err.message : 'Gemini TTS unavailable';
+    options?.onComplete?.();
+    return { played: false, engine: 'gemini-tts', error: message };
   }
 }
 
@@ -702,22 +610,20 @@ export function formatMerchantOrderAlertText(
  * Natural, human-like Merchant (Dukaandar) Voice Alert utility:
  * 1. Plays a gentle, pleasant shop-bell ding-dong chime via Web Audio API.
  * 2. Calls Gemini Native Neural TTS (`gemini-2.5-flash-preview-tts` with warm Kore/Aoede voice,
- *    decoded via AudioContext).
- * 3. Falls back seamlessly to top-ranked natural Indian browser voices (Google हिन्दी,
- *    Microsoft Swara/Neerja, Lekha/Rishi/Veena — never robotic system voices).
+ *    played cleanly via AudioContext / HTML5 Audio).
  */
 export async function speakNaturalMerchantAlert(
   text: string,
   language: AppLanguage = 'hi-Latn',
   options?: {
-    voiceName?: 'Kore' | 'Aoede' | 'Puck' | 'Zephyr' | 'Charon';
+    voiceName?: AssistantVoiceName;
     skipChime?: boolean;
     onComplete?: () => void;
   },
-): Promise<{ played: boolean; engine: 'gemini-tts' | 'browser'; error?: string }> {
+): Promise<{ played: boolean; engine: 'gemini-tts'; error?: string }> {
   if (typeof window === 'undefined') {
     options?.onComplete?.();
-    return { played: false, engine: 'browser' };
+    return { played: false, engine: 'gemini-tts' };
   }
 
   stopHumanSpeech();
