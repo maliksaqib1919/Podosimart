@@ -7,8 +7,13 @@ let activeHumanAudioUrl: string | null = null;
 let sharedAudioCtx: AudioContext | null = null;
 let activePlaybackSource: AudioBufferSourceNode | null = null;
 let activePlaybackFinishTimer: number | null = null;
+let activeSpeechSpeakTimer: number | null = null;
 let speechGenerationSeq = 0;
 let unlockListenerBound = false;
+
+interface WindowWithActiveUtterance extends Window {
+  __activeUtterance?: SpeechSynthesisUtterance | null;
+}
 
 function getAudioContextCtor(): (typeof AudioContext) | null {
   if (typeof window === 'undefined') return null;
@@ -42,10 +47,46 @@ export function ensureUnlockedAudioContext(): AudioContext | null {
   return sharedAudioCtx;
 }
 
+/**
+ * Unlocks both Web Audio and `window.speechSynthesis` synchronously inside a user
+ * gesture (Start Live Call, Send, quick suggestion chips) so async API replies are
+ * never silently blocked by Chrome/macOS/Safari autoplay policies.
+ */
+export function unlockSpeechAudio(): void {
+  ensureUnlockedAudioContext();
+  if (typeof window === 'undefined') return;
+  if (
+    typeof window.speechSynthesis === 'undefined' ||
+    typeof SpeechSynthesisUtterance === 'undefined'
+  ) {
+    return;
+  }
+
+  try {
+    window.speechSynthesis.resume();
+    // Warm up Chrome/macOS asynchronous voice list early
+    window.speechSynthesis.getVoices();
+    const u = new SpeechSynthesisUtterance('');
+    u.volume = 0;
+    (window as WindowWithActiveUtterance).__activeUtterance = u;
+    window.speechSynthesis.speak(u);
+  } catch (err) {
+    console.error('[PadosiMart] Failed to unlock speechSynthesis audio:', err);
+  }
+}
+
 if (typeof window !== 'undefined' && !unlockListenerBound) {
   unlockListenerBound = true;
   const unlockOnce = () => {
     ensureUnlockedAudioContext();
+    if (typeof window.speechSynthesis !== 'undefined') {
+      try {
+        window.speechSynthesis.resume();
+        window.speechSynthesis.getVoices();
+      } catch {
+        // Ignore
+      }
+    }
   };
   window.addEventListener('pointerdown', unlockOnce, { passive: true });
   window.addEventListener('keydown', unlockOnce, { passive: true });
@@ -84,6 +125,10 @@ export function stopHumanSpeech(): void {
     window.clearTimeout(activePlaybackFinishTimer);
     activePlaybackFinishTimer = null;
   }
+  if (activeSpeechSpeakTimer !== null) {
+    window.clearTimeout(activeSpeechSpeakTimer);
+    activeSpeechSpeakTimer = null;
+  }
   if (activeHumanAudioEl) {
     try {
       activeHumanAudioEl.onended = null;
@@ -106,6 +151,17 @@ export function stopHumanSpeech(): void {
       // Ignore already stopped source
     }
     activePlaybackSource = null;
+  }
+
+  if (typeof window !== 'undefined') {
+    (window as WindowWithActiveUtterance).__activeUtterance = null;
+    if (typeof window.speechSynthesis !== 'undefined') {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore cancel errors
+      }
+    }
   }
 }
 
@@ -497,10 +553,183 @@ async function playGeminiAudioBuffer(
 }
 
 /**
- * Plays natural, real-human speech synthesized exclusively via Gemini Native TTS
- * (`gemini-2.5-flash-preview-tts` on `/api/ai/tts`), returned as playable WAV audio
- * and played cleanly through AudioContext / HTML5 Audio across Android, iOS, Windows & Mac.
- * Browser `window.speechSynthesis` is completely removed.
+ * Selects a valid browser voice only when `getVoices()` returns a populated list.
+ * Returns `null` when empty so `utterance.voice` remains unset and the OS default plays.
+ */
+function pickSafeBrowserVoice(
+  targetLang: string,
+  voiceName?: AssistantVoiceName,
+): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || typeof window.speechSynthesis === 'undefined') {
+    return null;
+  }
+  const voices = window.speechSynthesis.getVoices();
+  if (!Array.isArray(voices) || voices.length === 0) {
+    return null;
+  }
+
+  const normalizedLang = targetLang.toLowerCase();
+  const langPrefix = normalizedLang.split('-')[0];
+  const prefersFemale = voiceName === 'Kore' || voiceName === 'Aoede';
+
+  const exactLangVoices = voices.filter(
+    (v) => v && typeof v.lang === 'string' && v.lang.toLowerCase() === normalizedLang,
+  );
+  const enInVoices = voices.filter(
+    (v) => v && typeof v.lang === 'string' && v.lang.toLowerCase() === 'en-in',
+  );
+  const prefixVoices = voices.filter(
+    (v) => v && typeof v.lang === 'string' && v.lang.toLowerCase().startsWith(langPrefix),
+  );
+  const englishVoices = voices.filter(
+    (v) => v && typeof v.lang === 'string' && v.lang.toLowerCase().startsWith('en'),
+  );
+
+  const pool =
+    exactLangVoices.length > 0
+      ? exactLangVoices
+      : enInVoices.length > 0
+        ? enInVoices
+        : prefixVoices.length > 0
+          ? prefixVoices
+          : englishVoices.length > 0
+            ? englishVoices
+            : voices;
+
+  if (prefersFemale) {
+    const femaleMatch = pool.find((v) =>
+      /female|samantha|veena|lekha|heera|priya|aditi|tessa|karen|moira|google.*female/i.test(
+        v.name,
+      ),
+    );
+    if (femaleMatch) return femaleMatch;
+  } else {
+    const maleMatch = pool.find((v) =>
+      /male|rishi|daniel|alex|aaron|prabhat|neel|arthur|google.*male/i.test(v.name),
+    );
+    if (maleMatch) return maleMatch;
+  }
+
+  return pool.find((v) => v.localService) ?? pool[0] ?? null;
+}
+
+/**
+ * Chrome/macOS-safe `window.speechSynthesis` playback:
+ * 1. Calls `cancel()` + `resume()`, then waits 60ms via `setTimeout` before `speak()`
+ *    to eliminate Chrome's cancel/speak race condition.
+ * 2. Anchors the utterance on `window.__activeUtterance` to prevent Chrome GC kill.
+ * 3. Explicitly sets `volume = 1`, `rate = 1.0`, `lang = 'en-IN'` and leaves `voice`
+ *    unset whenever `getVoices()` is empty so the system default voice always plays.
+ * 4. Logs any `utterance.onerror` event to the console and reliably calls `onComplete`.
+ */
+export function speakWithBrowserSynthesis(
+  text: string,
+  expectedSeq: number,
+  options?: {
+    voiceName?: AssistantVoiceName;
+    appLanguage?: AppLanguage;
+    onComplete?: () => void;
+  },
+): Promise<boolean> {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.speechSynthesis === 'undefined' ||
+    typeof SpeechSynthesisUtterance === 'undefined'
+  ) {
+    options?.onComplete?.();
+    return Promise.resolve(false);
+  }
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finishOnce = (played: boolean, utteranceRef?: SpeechSynthesisUtterance) => {
+      if (settled) return;
+      settled = true;
+      if (activeSpeechSpeakTimer !== null) {
+        window.clearTimeout(activeSpeechSpeakTimer);
+        activeSpeechSpeakTimer = null;
+      }
+      if (activePlaybackFinishTimer !== null) {
+        window.clearTimeout(activePlaybackFinishTimer);
+        activePlaybackFinishTimer = null;
+      }
+      const win = window as WindowWithActiveUtterance;
+      if (!utteranceRef || win.__activeUtterance === utteranceRef) {
+        win.__activeUtterance = null;
+      }
+      options?.onComplete?.();
+      resolve(played);
+    };
+
+    try {
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.volume = 1;
+      utterance.rate = 1.0;
+      utterance.lang = 'en-IN';
+
+      // Only assign a voice if getVoices() returns a valid voice; otherwise leave unset for system default
+      const preferredLang =
+        options?.appLanguage === 'hi-IN' ||
+        options?.appLanguage === 'bn-IN' ||
+        options?.appLanguage === 'mr-IN'
+          ? options.appLanguage
+          : 'en-IN';
+      const chosenVoice = pickSafeBrowserVoice(preferredLang, options?.voiceName);
+      if (chosenVoice) {
+        utterance.voice = chosenVoice;
+        if (preferredLang !== 'en-IN' && chosenVoice.lang.toLowerCase().startsWith(preferredLang.split('-')[0])) {
+          utterance.lang = chosenVoice.lang;
+        }
+      }
+
+      // Prevent Chrome garbage collection bug by anchoring the active utterance on window
+      (window as WindowWithActiveUtterance).__activeUtterance = utterance;
+
+      utterance.onend = () => {
+        finishOnce(true, utterance);
+      };
+
+      utterance.onerror = (event) => {
+        console.error('[PadosiMart] window.speechSynthesis error:', event.error, event);
+        finishOnce(false, utterance);
+      };
+
+      // Safety timeout so UI/hands-free state never hangs if Chrome drops onend
+      const safetyMs = Math.min(20000, Math.max(5000, text.length * 120));
+      activePlaybackFinishTimer = window.setTimeout(() => {
+        finishOnce(true, utterance);
+      }, safetyMs);
+
+      // Fix Chrome's cancel() + speak() race condition: cancel -> resume -> 60ms delay -> speak
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.resume();
+
+      activeSpeechSpeakTimer = window.setTimeout(() => {
+        activeSpeechSpeakTimer = null;
+        if (speechGenerationSeq !== expectedSeq || settled) {
+          finishOnce(false, utterance);
+          return;
+        }
+        try {
+          window.speechSynthesis.resume();
+          (window as WindowWithActiveUtterance).__activeUtterance = utterance;
+          window.speechSynthesis.speak(utterance);
+        } catch (speakErr) {
+          console.error('[PadosiMart] window.speechSynthesis.speak threw:', speakErr);
+          finishOnce(false, utterance);
+        }
+      }, 60);
+    } catch (err) {
+      console.error('[PadosiMart] Failed to initialize SpeechSynthesisUtterance:', err);
+      finishOnce(false);
+    }
+  });
+}
+
+/**
+ * Plays natural speech via Gemini Native TTS (`gemini-2.5-flash-preview-tts` on `/api/ai/tts`)
+ * with an automatic, Chrome/macOS-hardened `window.speechSynthesis` fallback whenever
+ * Gemini TTS is unavailable or blocked, ensuring replies are never silent.
  */
 export async function playHumanSpeech(
   text: string,
@@ -513,16 +742,16 @@ export async function playHumanSpeech(
     preferBrowserFast?: boolean;
     preferPreviewTts?: boolean;
   },
-): Promise<{ played: boolean; engine: 'gemini-tts'; error?: string }> {
+): Promise<{ played: boolean; engine: 'gemini-tts' | 'speech-synthesis'; error?: string }> {
   if (typeof window === 'undefined') {
     options?.onComplete?.();
-    return { played: false, engine: 'gemini-tts' };
+    return { played: false, engine: 'speech-synthesis' };
   }
 
   const cleanedText = sanitizeTextForSpeech(text);
   if (!cleanedText) {
     options?.onComplete?.();
-    return { played: false, engine: 'gemini-tts' };
+    return { played: false, engine: 'speech-synthesis' };
   }
 
   const rawVoice = options?.voiceName ?? 'Puck';
@@ -554,8 +783,18 @@ export async function playHumanSpeech(
     return { played: true, engine: 'gemini-tts' };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Gemini TTS unavailable';
-    options?.onComplete?.();
-    return { played: false, engine: 'gemini-tts', error: message };
+    if (speechGenerationSeq !== currentSeq) {
+      options?.onComplete?.();
+      return { played: false, engine: 'speech-synthesis', error: message };
+    }
+
+    // Automatic Chrome/macOS-safe browser speechSynthesis fallback so voice replies are never silent
+    const played = await speakWithBrowserSynthesis(cleanedText, currentSeq, {
+      voiceName,
+      appLanguage: options?.appLanguage,
+      onComplete: options?.onComplete,
+    });
+    return { played, engine: 'speech-synthesis', error: played ? undefined : message };
   }
 }
 
@@ -620,10 +859,10 @@ export async function speakNaturalMerchantAlert(
     skipChime?: boolean;
     onComplete?: () => void;
   },
-): Promise<{ played: boolean; engine: 'gemini-tts'; error?: string }> {
+): Promise<{ played: boolean; engine: 'gemini-tts' | 'speech-synthesis'; error?: string }> {
   if (typeof window === 'undefined') {
     options?.onComplete?.();
-    return { played: false, engine: 'gemini-tts' };
+    return { played: false, engine: 'speech-synthesis' };
   }
 
   stopHumanSpeech();

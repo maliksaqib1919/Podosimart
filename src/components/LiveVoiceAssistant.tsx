@@ -47,6 +47,7 @@ import {
   playHumanSpeech,
   speakIncomingOrderHinglish,
   stopHumanSpeech,
+  unlockSpeechAudio,
   type SpeechRecognitionLike,
 } from '../utils/audio';
 import {
@@ -1446,6 +1447,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   }, [appendTranscript, speakLineWithHandsFreeResume, stopAllPlayback, stopLiveInputHardware]);
 
   const handlePreviewVoice = async (voiceName: AssistantVoiceName) => {
+    unlockSpeechAudio();
     const profile =
       ASSISTANT_VOICE_PROFILES.find((p) => p.voiceName === voiceName) ??
       ASSISTANT_VOICE_PROFILES[0];
@@ -1483,6 +1485,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     }
 
     stopHumanSpeech();
+    unlockSpeechAudio();
     setErrorMsg(null);
     isEndingCallRef.current = false;
 
@@ -1567,8 +1570,11 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
   const startLiveConversation = async () => {
     if (phase === 'connecting' || phase === 'connected') return;
-    ensureUnlockedAudioContext();
+    // Unmute by default on call start & unlock speechSynthesis synchronously inside user click
+    mutedRef.current = false;
+    setMuted(false);
     stopHumanSpeech();
+    unlockSpeechAudio();
     setErrorMsg(null);
     setPhase('connecting');
     setTranscripts([]);
@@ -1872,10 +1878,16 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
   const handleSendQuickText = (e: React.FormEvent) => {
     e.preventDefault();
+    unlockSpeechAudio();
     const text = quickText.trim();
     if (!text) return;
     setQuickText('');
     void processUserUtterance(text, true);
+  };
+
+  const handleQuickChipClick = (chipText: string) => {
+    unlockSpeechAudio();
+    void processUserUtterance(chipText, true);
   };
 
   if (!open) return null;
@@ -2382,7 +2394,10 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
               <button
                 type="button"
                 disabled={isPlacingOrder || isHighCancelRisk}
-                onClick={() => enterVerificationState()}
+                onClick={() => {
+                  unlockSpeechAudio();
+                  enterVerificationState();
+                }}
                 className="px-3 py-1.5 rounded-lg bg-[#F59E0B] hover:bg-amber-500 disabled:bg-slate-200 disabled:text-slate-500 text-slate-950 text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed"
               >
                 {isHighCancelRisk ? (
@@ -2408,7 +2423,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
                     key={chip}
                     type="button"
                     disabled={isThinking || isPlacingOrder}
-                    onClick={() => void processUserUtterance(chip, true)}
+                    onClick={() => handleQuickChipClick(chip)}
                     className="px-2.5 py-1.5 rounded-lg bg-teal-50/90 hover:bg-teal-100 border border-teal-200/80 text-[11px] font-medium text-[#0F766E] transition-colors cursor-pointer disabled:opacity-50"
                   >
                     “{chip}”
@@ -2455,14 +2470,14 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
               <>
                 <button
                   type="button"
-                  onClick={() => void processUserUtterance(`Confirm ${verificationPin}`, true)}
+                  onClick={() => handleQuickChipClick(`Confirm ${verificationPin}`)}
                   className="px-2.5 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[11px] font-bold text-[#0F766E] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   “Confirm {verificationPin}”
                 </button>
                 <button
                   type="button"
-                  onClick={() => void processUserUtterance('Cancel', true)}
+                  onClick={() => handleQuickChipClick('Cancel')}
                   className="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 border border-slate-200 text-[11px] font-semibold text-slate-600 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   “Cancel / Edit”
@@ -2474,7 +2489,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
                   key={chip}
                   type="button"
                   disabled={isThinking}
-                  onClick={() => void processUserUtterance(chip, true)}
+                  onClick={() => handleQuickChipClick(chip)}
                   className="px-2.5 py-1 rounded-md bg-white hover:bg-teal-50 border border-slate-200 text-[11px] font-medium text-slate-700 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   {chip}
