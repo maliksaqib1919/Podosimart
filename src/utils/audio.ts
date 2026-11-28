@@ -1,13 +1,141 @@
-import type { Order, ShopSplitOrder } from '../types';
+import { ASSISTANT_VOICE_PROFILES } from '../data/seed';
+import type { AppLanguage, AssistantVoiceName, Order, ShopSplitOrder, SpeechLang } from '../types';
+import { synthesizeHumanSpeech } from './aiClient';
+
+let activeHumanAudioEl: HTMLAudioElement | null = null;
+let sharedAudioCtx: AudioContext | null = null;
+let activePlaybackSource: AudioBufferSourceNode | null = null;
+let activePlaybackFinishTimer: number | null = null;
+let unlockListenerBound = false;
+
+function getAudioContextCtor(): (typeof AudioContext) | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext ||
+    null
+  );
+}
+
+/**
+ * Returns a shared Web Audio AudioContext that stays unlocked across async fetches
+ * (such as Gemini TTS generation) once any user gesture has occurred on the page.
+ */
+export function ensureUnlockedAudioContext(): AudioContext | null {
+  const AudioCtx = getAudioContextCtor();
+  if (!AudioCtx) return null;
+
+  if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
+    try {
+      sharedAudioCtx = new AudioCtx();
+    } catch {
+      return null;
+    }
+  }
+
+  if (sharedAudioCtx.state === 'suspended') {
+    void sharedAudioCtx.resume().catch(() => {});
+  }
+
+  return sharedAudioCtx;
+}
+
+if (typeof window !== 'undefined' && !unlockListenerBound) {
+  unlockListenerBound = true;
+  const unlockOnce = () => {
+    ensureUnlockedAudioContext();
+  };
+  window.addEventListener('pointerdown', unlockOnce, { passive: true });
+  window.addEventListener('keydown', unlockOnce, { passive: true });
+}
+
+const ROBOTIC_VOICE_BLOCKLIST = [
+  'fred',
+  'albert',
+  'zarvox',
+  'bad news',
+  'good news',
+  'bells',
+  'boing',
+  'bubbles',
+  'cellos',
+  'deranged',
+  'hysterical',
+  'organ',
+  'trinoids',
+  'whisper',
+  'ralph',
+  'junior',
+  'kathy',
+  'bahh',
+  'superstar',
+  'wobble',
+  'jester',
+  'espeak',
+  'eloquence',
+  'eddy',
+  'flo',
+  'grandma',
+  'grandpa',
+  'reed',
+  'rocko',
+  'sandy',
+  'shelley',
+];
+
+function appLanguageToSpeechLang(lang: AppLanguage = 'hi-Latn'): SpeechLang {
+  switch (lang) {
+    case 'en-IN':
+      return 'en-IN';
+    case 'bn-IN':
+      return 'bn-IN';
+    case 'mr-IN':
+      return 'mr-IN';
+    case 'hi-IN':
+    case 'hi-Latn':
+    default:
+      return 'hi-IN';
+  }
+}
+
+export function stopHumanSpeech(): void {
+  if (activePlaybackFinishTimer !== null) {
+    window.clearTimeout(activePlaybackFinishTimer);
+    activePlaybackFinishTimer = null;
+  }
+  if (activeHumanAudioEl) {
+    try {
+      activeHumanAudioEl.pause();
+      activeHumanAudioEl.currentTime = 0;
+    } catch {
+      // Ignore stop errors
+    }
+    activeHumanAudioEl = null;
+  }
+  if (activePlaybackSource) {
+    try {
+      activePlaybackSource.onended = null;
+      activePlaybackSource.stop();
+      activePlaybackSource.disconnect();
+    } catch {
+      // Ignore already stopped source
+    }
+    activePlaybackSource = null;
+  }
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      // Ignore
+    }
+  }
+}
 
 export function playSoftNotificationBell(): void {
   if (typeof window === 'undefined') return;
   try {
-    const AudioCtx =
-      window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) return;
-
-    const ctx = new AudioCtx();
+    const ctx = ensureUnlockedAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
 
     const notes = [880, 1174.66]; // Warm pleasant A5 -> D6 Kirana counter chime
@@ -26,48 +154,616 @@ export function playSoftNotificationBell(): void {
       osc.start(now + idx * 0.14);
       osc.stop(now + idx * 0.14 + 0.45);
     });
-
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 900);
   } catch {
     // Ignore autoplay restriction errors cleanly
   }
 }
 
+/**
+ * Pleasant soft shop-bell "ding-dong" chime synthesized gently via Web Audio API
+ * right before announcing a new Kirana order aloud.
+ */
+export function playSoftShopBellDingDong(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      const ctx = ensureUnlockedAudioContext();
+      if (!ctx) {
+        resolve();
+        return;
+      }
+      const now = ctx.currentTime;
+
+      // Soft warm E6 ("ding") -> C6 ("dong") doorbell chime
+      const tones = [
+        { freq: 1318.51, offset: 0, duration: 0.36, peak: 0.14 },
+        { freq: 1046.5, offset: 0.18, duration: 0.48, peak: 0.13 },
+      ];
+
+      for (const tone of tones) {
+        const osc = ctx.createOscillator();
+        const harmonic = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const harmonicGain = ctx.createGain();
+
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(tone.freq, now + tone.offset);
+        harmonic.type = 'triangle';
+        harmonic.frequency.setValueAtTime(tone.freq * 2, now + tone.offset);
+
+        gain.gain.setValueAtTime(0.001, now + tone.offset);
+        gain.gain.exponentialRampToValueAtTime(tone.peak, now + tone.offset + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0008, now + tone.offset + tone.duration);
+
+        harmonicGain.gain.setValueAtTime(0.001, now + tone.offset);
+        harmonicGain.gain.exponentialRampToValueAtTime(tone.peak * 0.18, now + tone.offset + 0.012);
+        harmonicGain.gain.exponentialRampToValueAtTime(0.0008, now + tone.offset + tone.duration * 0.6);
+
+        osc.connect(gain);
+        harmonic.connect(harmonicGain);
+        gain.connect(ctx.destination);
+        harmonicGain.connect(ctx.destination);
+
+        osc.start(now + tone.offset);
+        harmonic.start(now + tone.offset);
+        osc.stop(now + tone.offset + tone.duration + 0.02);
+        harmonic.stop(now + tone.offset + tone.duration * 0.65);
+      }
+
+      // Pause briefly so the ding-dong finishes cleanly before human speech begins
+      window.setTimeout(resolve, 360);
+    } catch {
+      resolve();
+    }
+  });
+}
+
+/**
+ * Distinct, bright 3-note Kirana counter ping chime played in real time
+ * whenever a new order enters the Merchant Dashboard queue.
+ */
+export function playMerchantOrderPing(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const ctx = ensureUnlockedAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Bright ascending A5 -> D6 -> G6 shop counter bell triad
+    const triad = [
+      { freq: 880, offset: 0, peak: 0.2 },
+      { freq: 1174.66, offset: 0.11, peak: 0.22 },
+      { freq: 1567.98, offset: 0.22, peak: 0.24 },
+    ];
+
+    triad.forEach(({ freq, offset, peak }) => {
+      const osc = ctx.createOscillator();
+      const overtone = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const overtoneGain = ctx.createGain();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, now + offset);
+
+      overtone.type = 'sine';
+      overtone.frequency.setValueAtTime(freq * 2, now + offset);
+
+      gain.gain.setValueAtTime(0.001, now + offset);
+      gain.gain.exponentialRampToValueAtTime(peak, now + offset + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.48);
+
+      overtoneGain.gain.setValueAtTime(0.001, now + offset);
+      overtoneGain.gain.exponentialRampToValueAtTime(peak * 0.28, now + offset + 0.015);
+      overtoneGain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.3);
+
+      osc.connect(gain);
+      overtone.connect(overtoneGain);
+      gain.connect(ctx.destination);
+      overtoneGain.connect(ctx.destination);
+
+      osc.start(now + offset);
+      overtone.start(now + offset);
+      osc.stop(now + offset + 0.5);
+      overtone.stop(now + offset + 0.35);
+    });
+  } catch {
+    // Ignore autoplay restrictions cleanly
+  }
+}
+
+/** Convert 16kHz Float32 mic samples to 16-bit signed LE PCM base64 for Gemini Live API. */
+export function float32ToPcm16Base64(float32: Float32Array): string {
+  const buffer = new ArrayBuffer(float32.length * 2);
+  const view = new DataView(buffer);
+  for (let i = 0; i < float32.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, float32[i]));
+    view.setInt16(i * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+  }
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+/** Decode 24kHz 16-bit signed LE PCM base64 from Gemini Live/TTS API into Float32 samples. */
+export function pcm16Base64ToFloat32(base64: string): Float32Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const sampleCount = Math.floor(bytes.byteLength / 2);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const float32 = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i++) {
+    float32[i] = view.getInt16(i * 2, true) / 32768;
+  }
+  return float32;
+}
+
+/**
+ * Decodes and plays Gemini TTS audio via the shared gesture-unlocked AudioContext,
+ * seamlessly handling both complete WAV/MP3 containers (gemini-3.8-*-tts) and
+ * raw 24kHz 16-bit LE PCM (gemini-2.5-flash-preview-tts) regardless of hardware sample rate.
+ */
+async function playGeminiAudioViaContext(
+  base64Audio: string,
+  mimeType: string,
+  onComplete?: () => void,
+): Promise<void> {
+  const binary = atob(base64Audio);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+
+  const hasRiffHeader =
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46;
+
+  const isRawPcm =
+    !hasRiffHeader &&
+    (mimeType.toLowerCase().includes('pcm') || mimeType.toLowerCase().includes('l16'));
+
+  const ctx = ensureUnlockedAudioContext();
+
+  if (!ctx) {
+    // Fallback to HTMLAudioElement for WAV containers when Web Audio is unavailable
+    const audio = new Audio(`data:${mimeType};base64,${base64Audio}`);
+    activeHumanAudioEl = audio;
+    await new Promise<void>((resolve, reject) => {
+      let done = false;
+      const finishOnce = () => {
+        if (done) return;
+        done = true;
+        if (activeHumanAudioEl === audio) activeHumanAudioEl = null;
+        onComplete?.();
+        resolve();
+      };
+      audio.onended = finishOnce;
+      audio.onerror = () => {
+        if (done) return;
+        done = true;
+        if (activeHumanAudioEl === audio) activeHumanAudioEl = null;
+        reject(new Error('HTMLAudio playback failed'));
+      };
+      void audio.play().catch((err) => {
+        if (done) return;
+        done = true;
+        if (activeHumanAudioEl === audio) activeHumanAudioEl = null;
+        reject(err);
+      });
+    });
+    return;
+  }
+
+  if (ctx.state === 'suspended') {
+    await ctx.resume().catch(() => {});
+  }
+
+  const rateMatch = mimeType.match(/rate=(\d+)/i);
+  const sampleRate = rateMatch ? Math.max(8000, Math.min(48000, parseInt(rateMatch[1], 10))) : 24000;
+
+  let audioBuffer: AudioBuffer;
+  if (isRawPcm) {
+    const sampleCount = Math.floor(bytes.byteLength / 2);
+    if (sampleCount === 0) {
+      throw new Error('Empty PCM audio buffer');
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const float32 = new Float32Array(sampleCount);
+    for (let i = 0; i < sampleCount; i += 1) {
+      float32[i] = view.getInt16(i * 2, true) / 32768;
+    }
+    // Web Audio automatically resamples a 24kHz buffer to the AudioContext's output sampleRate
+    audioBuffer = ctx.createBuffer(1, float32.length, sampleRate);
+    audioBuffer.copyToChannel(float32, 0);
+  } else {
+    const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    audioBuffer = await ctx.decodeAudioData(copy);
+  }
+
+  await new Promise<void>((resolve) => {
+    const src = ctx.createBufferSource();
+    src.buffer = audioBuffer;
+    src.connect(ctx.destination);
+    activePlaybackSource = src;
+
+    let done = false;
+    const finishOnce = () => {
+      if (done) return;
+      done = true;
+      if (activePlaybackFinishTimer !== null) {
+        window.clearTimeout(activePlaybackFinishTimer);
+        activePlaybackFinishTimer = null;
+      }
+      if (activePlaybackSource === src) {
+        activePlaybackSource = null;
+      }
+      try {
+        src.disconnect();
+      } catch {
+        // Ignore disconnect errors
+      }
+      onComplete?.();
+      resolve();
+    };
+
+    const maxWaitMs = Math.max(2500, Math.ceil(audioBuffer.duration * 1000) + 1400);
+    activePlaybackFinishTimer = window.setTimeout(finishOnce, maxWaitMs);
+
+    src.onended = finishOnce;
+    src.start(0);
+  });
+}
+
+function isRoboticVoice(voice: SpeechSynthesisVoice): boolean {
+  const nameLower = voice.name.toLowerCase();
+  return ROBOTIC_VOICE_BLOCKLIST.some((bad) => nameLower.includes(bad));
+}
+
+function loadSpeechVoices(): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    return Promise.resolve([]);
+  }
+  const immediate = window.speechSynthesis.getVoices();
+  if (immediate && immediate.length > 0) {
+    return Promise.resolve(immediate);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(window.speechSynthesis.getVoices() || []);
+    };
+    const timer = window.setTimeout(done, 350);
+    try {
+      window.speechSynthesis.onvoiceschanged = done;
+    } catch {
+      done();
+    }
+  });
+}
+
+/**
+ * Ranks available browser SpeechSynthesis voices by human naturalness for Indian languages,
+ * explicitly rejecting robotic system voices (Fred, Albert, Zarvox, Bad News, etc.).
+ */
+function pickNaturalIndianVoice(
+  voices: SpeechSynthesisVoice[],
+  lang: SpeechLang,
+): SpeechSynthesisVoice | null {
+  if (!voices || voices.length === 0) return null;
+
+  const cleanVoices = voices.filter((v) => !isRoboticVoice(v));
+  const pool = cleanVoices.length > 0 ? cleanVoices : voices;
+
+  const target = lang.toLowerCase();
+  const base = target.split('-')[0];
+
+  const scoreVoice = (v: SpeechSynthesisVoice): number => {
+    const name = v.name.toLowerCase();
+    const vLang = v.lang.toLowerCase();
+    let score = 0;
+
+    // Language relevance
+    if (vLang === target) score += 70;
+    else if (vLang.startsWith(`${base}-`) || vLang === base) score += 48;
+    else if (vLang.includes('hi-in') || vLang.includes('en-in')) score += 32;
+    else if (vLang.startsWith('en-')) score += 12;
+
+    // Priority 1: Neural / Natural / Enhanced / Google voices
+    if (
+      name.includes('google हिन्दी') ||
+      name.includes('google hindi') ||
+      name.includes('microsoft swara') ||
+      name.includes('microsoft neerja') ||
+      name.includes('microsoft prabhat') ||
+      name.includes('microsoft madhur') ||
+      name.includes('google বাংলা') ||
+      name.includes('google मराठी')
+    ) {
+      score += 140;
+    } else if (
+      name.includes('google uk english female') ||
+      name.includes('google us english') ||
+      name.includes('natural') ||
+      name.includes('neural') ||
+      name.includes('online (natural)')
+    ) {
+      score += 110;
+    } else if (name.includes('google')) {
+      score += 85;
+    }
+
+    // Priority 2: High-quality macOS / iOS Indian & natural voices
+    if (
+      name.includes('lekha') ||
+      name.includes('rishi') ||
+      name.includes('veena') ||
+      name.includes('isha') ||
+      name.includes('neel') ||
+      name.includes('samantha') ||
+      name.includes('siri')
+    ) {
+      score += 95;
+    }
+    if (name.includes('enhanced') || name.includes('premium')) {
+      score += 35;
+    }
+
+    return score;
+  };
+
+  let best: SpeechSynthesisVoice | null = null;
+  let bestScore = -1;
+  for (const voice of pool) {
+    const sc = scoreVoice(voice);
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = voice;
+    }
+  }
+  return best;
+}
+
+async function speakNaturalBrowserFallback(
+  text: string,
+  lang: SpeechLang = 'hi-IN',
+  options?: {
+    rate?: number;
+    pitch?: number;
+    maxWaitMs?: number;
+    onComplete?: () => void;
+  },
+): Promise<void> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    options?.onComplete?.();
+    return;
+  }
+
+  const voices = await loadSpeechVoices();
+  const preferredVoice = pickNaturalIndianVoice(voices, lang);
+
+  await new Promise<void>((resolve) => {
+    let finished = false;
+    const finishOnce = () => {
+      if (finished) return;
+      finished = true;
+      window.clearTimeout(safetyTimer);
+      options?.onComplete?.();
+      resolve();
+    };
+
+    const cleaned = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const estimatedMs = Math.min(9500, Math.max(3200, cleaned.length * 85));
+    const safetyTimer = window.setTimeout(finishOnce, options?.maxWaitMs ?? estimatedMs);
+
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(cleaned);
+      utterance.lang = preferredVoice?.lang || lang;
+      utterance.rate = options?.rate ?? 0.96;
+      utterance.pitch = options?.pitch ?? 1.02;
+      utterance.volume = 1.0;
+
+      if (preferredVoice) {
+        utterance.voice = preferredVoice;
+      }
+
+      utterance.onend = finishOnce;
+      utterance.onerror = finishOnce;
+
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      finishOnce();
+    }
+  });
+}
+
+/**
+ * Plays natural, real-human speech synthesized via Gemini Native TTS (`/api/ai/tts`),
+ * decoded cleanly through AudioContext (WAV or raw PCM), falling back gracefully
+ * to ranked natural Indian browser voices (never robotic system voices).
+ */
+export async function playHumanSpeech(
+  text: string,
+  options?: {
+    voiceName?: AssistantVoiceName | 'Aoede';
+    style?: string;
+    lang?: SpeechLang;
+    appLanguage?: AppLanguage;
+    onComplete?: () => void;
+    preferBrowserFast?: boolean;
+    preferPreviewTts?: boolean;
+  },
+): Promise<{ played: boolean; engine: 'gemini-tts' | 'browser'; error?: string }> {
+  if (typeof window === 'undefined') {
+    options?.onComplete?.();
+    return { played: false, engine: 'browser' };
+  }
+
+  const voiceName = options?.voiceName ?? 'Puck';
+  const profile =
+    ASSISTANT_VOICE_PROFILES.find((p) => p.voiceName === voiceName) ??
+    ASSISTANT_VOICE_PROFILES[0];
+  const style = options?.style ?? profile.stylePrompt;
+  const speechLang: SpeechLang =
+    options?.lang ?? appLanguageToSpeechLang(options?.appLanguage);
+
+  stopHumanSpeech();
+
+  if (options?.preferBrowserFast) {
+    void speakNaturalBrowserFallback(text, speechLang, {
+      rate: 0.96,
+      pitch: 1.02,
+      onComplete: options?.onComplete,
+    });
+    return { played: true, engine: 'browser' };
+  }
+
+  try {
+    const res = await synthesizeHumanSpeech(
+      text,
+      voiceName,
+      style,
+      options?.appLanguage ?? 'hi-Latn',
+      Boolean(options?.preferPreviewTts),
+    );
+    await playGeminiAudioViaContext(res.audioBase64, res.mimeType, options?.onComplete);
+    return { played: true, engine: 'gemini-tts' };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'TTS unavailable';
+    await speakNaturalBrowserFallback(text, speechLang, {
+      rate: 0.96,
+      pitch: 1.02,
+      onComplete: options?.onComplete,
+    });
+    return { played: true, engine: 'browser', error: message };
+  }
+}
+
+/**
+ * Formats an incoming Kirana order into warm, natural, conversational spoken phrasing
+ * with gentle comma pauses for the Dukaandar alert.
+ */
+export function formatMerchantOrderAlertText(
+  order: Order,
+  split: ShopSplitOrder,
+  language: AppLanguage = 'hi-Latn',
+): string {
+  const verifiedTag = order.isVerifiedOrder ? 'voice-verified ' : '';
+  const items = split.items;
+  const joiner =
+    language === 'en-IN'
+      ? ', and '
+      : language === 'hi-IN'
+        ? ', और '
+        : language === 'bn-IN'
+          ? ', এবং '
+          : language === 'mr-IN'
+            ? ', आणि '
+            : ', aur ';
+
+  const formattedItems =
+    items.length <= 1
+      ? items.map((i) => `${i.quantity} ${i.name}`).join('')
+      : `${items
+          .slice(0, -1)
+          .map((i) => `${i.quantity} ${i.name}`)
+          .join(', ')}${joiner}${items[items.length - 1].quantity} ${items[items.length - 1].name}`;
+
+  const paymentLabel = order.paymentMethod === 'KHATA' ? 'Smart Khata' : 'Cash on Delivery';
+
+  switch (language) {
+    case 'en-IN':
+      return `Namaste! A new ${verifiedTag}order has arrived for ${split.storeName}. ${formattedItems} — total ${split.subtotal} rupees, via ${paymentLabel}. Please confirm soon.`;
+    case 'hi-IN':
+      return `नमस्ते! नया ${order.isVerifiedOrder ? 'वॉइस-वेरिफाइड ' : ''}ऑर्डर आया है। ${formattedItems} — कुल ${split.subtotal} रुपये, ${paymentLabel} पर। कृपया जल्दी कन्फर्म करें।`;
+    case 'bn-IN':
+      return `নমস্কার! ${split.storeName}-এ নতুন ${order.isVerifiedOrder ? 'ভয়েস-ভেরিফাইড ' : ''}অর্ডার এসেছে। ${formattedItems} — মোট ${split.subtotal} টাকা, ${paymentLabel}-এ। অনুগ্রহ করে দ্রুত কনফার্ম করুন।`;
+    case 'mr-IN':
+      return `नमस्कार! ${split.storeName} साठी नवीन ${order.isVerifiedOrder ? 'व्हॉइस-व्हेरिफाइड ' : ''}ऑर्डर आली आहे. ${formattedItems} — एकूण ${split.subtotal} रुपये, ${paymentLabel} वर. कृपया लवकर कन्फर्म करा.`;
+    case 'hi-Latn':
+    default:
+      return `Namaste! Naya ${verifiedTag}order aaya hai. ${formattedItems} — kul ${split.subtotal} rupaye, ${paymentLabel} par. Kripya jaldi confirm karein.`;
+  }
+}
+
+/**
+ * Natural, human-like Merchant (Dukaandar) Voice Alert utility:
+ * 1. Plays a gentle, pleasant shop-bell ding-dong chime via Web Audio API.
+ * 2. Calls Gemini Native Neural TTS (`gemini-2.5-flash-preview-tts` with warm Kore/Aoede voice,
+ *    decoded via AudioContext).
+ * 3. Falls back seamlessly to top-ranked natural Indian browser voices (Google हिन्दी,
+ *    Microsoft Swara/Neerja, Lekha/Rishi/Veena — never robotic system voices).
+ */
+export async function speakNaturalMerchantAlert(
+  text: string,
+  language: AppLanguage = 'hi-Latn',
+  options?: {
+    voiceName?: 'Kore' | 'Aoede' | 'Puck' | 'Zephyr' | 'Charon';
+    skipChime?: boolean;
+    onComplete?: () => void;
+  },
+): Promise<{ played: boolean; engine: 'gemini-tts' | 'browser'; error?: string }> {
+  if (typeof window === 'undefined') {
+    options?.onComplete?.();
+    return { played: false, engine: 'browser' };
+  }
+
+  stopHumanSpeech();
+
+  if (!options?.skipChime) {
+    await playSoftShopBellDingDong();
+  }
+
+  const speechLang = appLanguageToSpeechLang(language);
+  const voiceName = options?.voiceName ?? 'Kore';
+
+  return playHumanSpeech(text, {
+    voiceName,
+    lang: speechLang,
+    appLanguage: language,
+    preferPreviewTts: true,
+    style:
+      'Warm, realistic, friendly human Indian neighborhood shop assistant announcing a new Kirana order with natural breathing pauses, gentle warmth, and clear Indian accent.',
+    onComplete: options?.onComplete,
+  });
+}
+
 export function speakIncomingOrderHinglish(
   order: Order,
   split: ShopSplitOrder,
-  lang: 'hi-IN' | 'en-IN' = 'hi-IN',
+  lang: SpeechLang = 'hi-IN',
+  voiceName: AssistantVoiceName = 'Kore',
+  appLanguage?: AppLanguage,
 ): void {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  if (typeof window === 'undefined') return;
 
-  try {
-    window.speechSynthesis.cancel();
-    const itemSummary = split.items
-      .map((item) => `${item.quantity} ${item.name}`)
-      .join(', ');
-    const paymentLabel = order.paymentMethod === 'KHATA' ? 'Smart Khata' : 'Cash on Delivery';
+  const resolvedAppLang: AppLanguage =
+    appLanguage ??
+    (lang === 'en-IN'
+      ? 'en-IN'
+      : lang === 'bn-IN'
+        ? 'bn-IN'
+        : lang === 'mr-IN'
+          ? 'mr-IN'
+          : 'hi-Latn');
 
-    const text = `Naya order aaya hai PadosiMart par! ${split.storeName} ke liye ${order.customerName} ji ne mangwaya hai: ${itemSummary}. Kul bill ${split.subtotal} rupaye. Payment mode: ${paymentLabel}.`;
+  const text = formatMerchantOrderAlertText(order, split, resolvedAppLang);
 
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = lang;
-    utterance.rate = 0.96;
-    utterance.pitch = 1.0;
-
-    const voices = window.speechSynthesis.getVoices();
-    const preferredVoice =
-      voices.find((v) => v.lang.toLowerCase().includes('hi-in')) ||
-      voices.find((v) => v.lang.toLowerCase().includes('en-in'));
-    if (preferredVoice) {
-      utterance.voice = preferredVoice;
-    }
-
-    window.speechSynthesis.speak(utterance);
-  } catch {
-    // Ignore synthesis failures in restricted browsers
-  }
+  void speakNaturalMerchantAlert(text, resolvedAppLang, {
+    voiceName: voiceName === 'Puck' || voiceName === 'Kore' ? voiceName : 'Kore',
+  });
 }
 
 export interface SpeechRecognitionEventLike {
@@ -86,13 +782,14 @@ export interface SpeechRecognitionLike {
   interimResults: boolean;
   start: () => void;
   stop: () => void;
+  abort?: () => void;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: { error: string }) => void) | null;
   onend: (() => void) | null;
 }
 
 export function createBrowserSpeechRecognizer(
-  lang: 'hi-IN' | 'en-IN',
+  lang: SpeechLang,
 ): SpeechRecognitionLike | null {
   if (typeof window === 'undefined') return null;
   const win = window as unknown as {

@@ -27,10 +27,20 @@ import {
   UserCheck,
   Volume2,
 } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
-import { CUSTOMER_PROFILES, KIRANA_STORES, PRODUCTS } from '../data/seed';
+import {
+  ASSISTANT_VOICE_PROFILES,
+  CUSTOMER_PROFILES,
+  KIRANA_STORES,
+  PRODUCTS,
+} from '../data/seed';
+import {
+  getAssistantGreetingSample,
+  LANGUAGE_OPTIONS,
+} from '../i18n/translations';
 import type { ActiveTab } from '../types';
-import { playSoftNotificationBell } from '../utils/audio';
+import { playHumanSpeech, playSoftNotificationBell } from '../utils/audio';
 
 interface FAQItem {
   id: string;
@@ -113,6 +123,7 @@ export function InfoHubView() {
     resetDemoData,
     showToast,
   } = useStore();
+  const { language, speechLang, setLanguage, t } = useLanguage();
 
   const currentSection: 'settings' | 'about' | 'help' =
     activeTab === 'about' || activeTab === 'help' ? activeTab : 'settings';
@@ -146,24 +157,19 @@ export function InfoHubView() {
     if (settings.soundEffectsEnabled) {
       playSoftNotificationBell();
     }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      try {
-        window.speechSynthesis.cancel();
-        const utterance = new SpeechSynthesisUtterance(
-          settings.speechLang === 'hi-IN'
-            ? 'Naya PadosiMart order aaya hai. Sharma Kirana ke liye do packet doodh aur ek aata.'
-            : 'New PadosiMart order received for Sharma Kirana Store. Two milk packets and one atta bag.',
-        );
-        utterance.lang = settings.speechLang;
-        utterance.rate = 0.98;
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        // Speech synthesis unsupported in headless browsers
-      }
-    }
+    const activeProfile =
+      ASSISTANT_VOICE_PROFILES.find((p) => p.voiceName === settings.assistantVoice) ??
+      ASSISTANT_VOICE_PROFILES[0];
+    const sample = getAssistantGreetingSample(language, activeProfile.personaName);
+    void playHumanSpeech(sample, {
+      voiceName: activeProfile.voiceName,
+      lang: speechLang,
+      appLanguage: language,
+      preferBrowserFast: true,
+    });
     showToast(
       'Voice Alert Tested',
-      `Played sample Dukaandar alert (${settings.speechLang}).`,
+      `${activeProfile.personaName} (${speechLang})`,
       'emerald',
     );
   };
@@ -193,9 +199,9 @@ export function InfoHubView() {
     label: string;
     icon: typeof Settings;
   }> = [
-    { id: 'settings', label: 'Settings', icon: Settings },
-    { id: 'about', label: 'About Us', icon: Info },
-    { id: 'help', label: 'Help & Support', icon: HelpCircle },
+    { id: 'settings', label: t.nav.settings, icon: Settings },
+    { id: 'about', label: t.nav.aboutUs, icon: Info },
+    { id: 'help', label: t.footer.helpSupport, icon: HelpCircle },
   ];
 
   return (
@@ -342,41 +348,84 @@ export function InfoHubView() {
                   </div>
                 </div>
 
-                {/* Speech Language */}
+                {/* App & Voice Multi-Language Selector (5 Languages) */}
                 <div>
                   <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-2">
                     <Languages className="w-3.5 h-3.5 text-slate-500" />
-                    <span>Voice Microphone & TTS Language</span>
+                    <span>{t.nav.languageLabel} (App UI + Voice AI + Speech Recognition)</span>
                   </label>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        updateSettings({ speechLang: 'hi-IN' });
-                        showToast('Voice Language: Hinglish / Hindi (hi-IN)', undefined, 'emerald');
-                      }}
-                      className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-                        settings.speechLang === 'hi-IN'
-                          ? 'border-[#0F766E] bg-[#0F766E] text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      Hinglish / Hindi (hi-IN)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        updateSettings({ speechLang: 'en-IN' });
-                        showToast('Voice Language: Indian English (en-IN)', undefined, 'emerald');
-                      }}
-                      className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
-                        settings.speechLang === 'en-IN'
-                          ? 'border-[#0F766E] bg-[#0F766E] text-white'
-                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      Indian English (en-IN)
-                    </button>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {LANGUAGE_OPTIONS.map((opt) => {
+                      const isActive = language === opt.code;
+                      return (
+                        <button
+                          key={opt.code}
+                          type="button"
+                          onClick={() => {
+                            setLanguage(opt.code);
+                            updateSettings({ speechLang: opt.speechLang });
+                            showToast(
+                              `${opt.nativeLabel} (${opt.englishName})`,
+                              `UI & Voice AI synced (${opt.speechLang}).`,
+                              'emerald',
+                            );
+                          }}
+                          className={`px-3 py-2.5 rounded-xl border text-xs font-semibold transition-colors cursor-pointer text-left flex items-center justify-between gap-2 ${
+                            isActive
+                              ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span>{opt.nativeLabel}</span>
+                          <span
+                            className={`text-[10px] font-mono ${
+                              isActive ? 'text-teal-100' : 'text-slate-400'
+                            }`}
+                          >
+                            {opt.shortCode}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* AI Voice Assistant Persona Picker (Nayan, Meera, Vikram) */}
+                <div className="pt-3 border-t border-slate-100">
+                  <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 mb-2">
+                    <Mic className="w-3.5 h-3.5 text-slate-500" />
+                    <span>{t.assistant.chooseVoice}</span>
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {ASSISTANT_VOICE_PROFILES.map((profile) => {
+                      const isSelected = settings.assistantVoice === profile.voiceName;
+                      return (
+                        <button
+                          key={profile.voiceName}
+                          type="button"
+                          onClick={() => {
+                            updateSettings({ assistantVoice: profile.voiceName });
+                            showToast(
+                              `AI Voice: ${profile.personaName}`,
+                              profile.toneLabel,
+                              'emerald',
+                            );
+                          }}
+                          className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'border-[#0F766E] bg-teal-50/70'
+                              : 'border-slate-200 bg-white hover:bg-slate-50'
+                          }`}
+                        >
+                          <div className="text-xs font-bold text-slate-900">
+                            {profile.personaName}
+                          </div>
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            {profile.toneLabel}
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 

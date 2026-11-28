@@ -1,4 +1,6 @@
-export type StoreId = 'sharma' | 'gupta' | 'patel';
+export type StoreId = string;
+
+export type SubscriptionStatus = 'ACTIVE' | 'PENDING_PAYMENT';
 
 export type ProductCategory =
   | 'Dairy & Bread'
@@ -21,6 +23,17 @@ export interface KiranaStore {
   ownerName: string;
   address: string;
   offsetMeters: { north: number; east: number };
+  imageSrc: string;
+  rating: number;
+  reviewCount: number;
+  tagline: string;
+  category?: string;
+  isSubscribed: boolean;
+  subscriptionPlan: string;
+  subscriptionStatus: SubscriptionStatus;
+  subscribedAt?: string;
+  validUntil?: string;
+  receiptId?: string;
 }
 
 export interface Product {
@@ -31,9 +44,20 @@ export interface Product {
   category: ProductCategory;
   emoji: string;
   aliases: string[];
+  imageSrc?: string;
+  imagePositionClass?: string;
 }
 
 export type InventoryMap = Record<StoreId, Record<string, boolean>>;
+
+export type StockQuantityMap = Record<StoreId, Record<string, number>>;
+
+export interface ReviewResponseRecord {
+  status: 'thanked' | 'resolved';
+  respondedAt: string;
+}
+
+export type ReviewResponseMap = Record<string, ReviewResponseRecord>;
 
 export interface StockOutStats {
   sellOutCountLast7d: number;
@@ -117,6 +141,22 @@ export interface OrderFeedback {
   submittedAt: string;
 }
 
+export type OrderVerificationMethod = 'Voice PIN Verified' | 'Standard Checkout';
+
+export type VoiceCallState =
+  | 'TAKING_ORDER'
+  | 'AWAITING_VERIFICATION'
+  | 'CONFIRMED_LOCKED';
+
+export interface CustomerTrustRecord {
+  score: number;
+  cancellations: number;
+  lastCancelReason?: string;
+  lastCancelledAt?: string;
+}
+
+export type CustomerTrustMap = Record<CustomerProfileId, CustomerTrustRecord>;
+
 export interface Order {
   id: string;
   createdAt: string;
@@ -132,6 +172,13 @@ export interface Order {
   isSplitRouted: boolean;
   routingSummary: string[];
   feedback?: OrderFeedback;
+  verificationMethod?: OrderVerificationMethod;
+  isVerifiedOrder?: boolean;
+  voicePinUsed?: string;
+  isCancelled?: boolean;
+  cancelledAt?: string;
+  cancelReason?: string;
+  cancelledWithinUndoWindow?: boolean;
 }
 
 export interface KhataCustomer {
@@ -147,7 +194,9 @@ export interface KhataCustomer {
 }
 
 export type AIEngineMode = 'auto' | 'local';
-export type SpeechLang = 'hi-IN' | 'en-IN';
+export type AppLanguage = 'en-IN' | 'hi-Latn' | 'hi-IN' | 'bn-IN' | 'mr-IN';
+export type SpeechLang = 'en-IN' | 'hi-IN' | 'bn-IN' | 'mr-IN';
+export type AssistantVoiceName = 'Kore' | 'Puck' | 'Zephyr' | 'Charon';
 export type ActiveTab =
   | 'customer'
   | 'merchant'
@@ -163,4 +212,5 @@ export interface AppSettings {
   defaultProfileId: CustomerProfileId;
   autoSplitRouter: boolean;
   soundEffectsEnabled: boolean;
+  assistantVoice: AssistantVoiceName;
 }

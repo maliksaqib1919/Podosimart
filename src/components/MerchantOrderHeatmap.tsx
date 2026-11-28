@@ -16,7 +16,6 @@ import { useStore } from '../context/StoreContext';
 import {
   CUSTOMER_PROFILES,
   DEFAULT_NEIGHBORHOOD_CENTER,
-  KIRANA_STORES,
   NEIGHBORHOOD_ORDER_HOTSPOTS,
   offsetLatLng,
 } from '../data/seed';
@@ -143,7 +142,7 @@ function MiniHeatmapPanSync({ target }: { target: LatLng | null }) {
 }
 
 export function MerchantOrderHeatmap({ focusedStoreId }: MerchantOrderHeatmapProps) {
-  const { orders } = useStore();
+  const { stores, orders } = useStore();
   const { apiKey, loading } = useMapsApiKey();
 
   const [scope, setScope] = useState<'store' | 'cluster'>('cluster');
@@ -152,8 +151,8 @@ export function MerchantOrderHeatmap({ focusedStoreId }: MerchantOrderHeatmapPro
   const [webglFailed, setWebglFailed] = useState<boolean>(() => !detectWebGL2());
 
   const focusedStore = useMemo(
-    () => KIRANA_STORES.find((s) => s.id === focusedStoreId) ?? KIRANA_STORES[0],
-    [focusedStoreId],
+    () => stores.find((s) => s.id === focusedStoreId) ?? stores[0],
+    [stores, focusedStoreId],
   );
 
   const focusedStorePos = useMemo(

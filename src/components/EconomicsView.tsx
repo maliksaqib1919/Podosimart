@@ -1,18 +1,27 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Building2,
   Coins,
   Footprints,
   IndianRupee,
   Landmark,
+  ShieldCheck,
   SlidersHorizontal,
+  Store,
   TrendingUp,
 } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { useStore } from '../context/StoreContext';
 import { DARK_STORE_FEES } from '../data/seed';
+import { getSubscriptionStrings } from '../i18n/translations';
 
 const HERO_IMG_PATH = '/src/assets/images/kirana_impact_hero_1795810950405.jpg';
 
 export function EconomicsView() {
+  const { stores, subscribedStores } = useStore();
+  const { language } = useLanguage();
+  const subText = useMemo(() => getSubscriptionStrings(language), [language]);
+
   const [cartValue, setCartValue] = useState<number>(300);
   const [imgError, setImgError] = useState(false);
 
@@ -128,6 +137,83 @@ export function EconomicsView() {
           <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent p-4">
             <div className="text-xs font-semibold text-white">
               Empowering neighborhood Dukaandars with AI Voice Commerce & Smart Khata
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ₹499/MONTH FLAT MERCHANT SAAS SUBSCRIPTION REVENUE HIGHLIGHT */}
+      <section className="rounded-2xl bg-gradient-to-br from-[#0F766E] via-[#115E59] to-slate-900 text-white p-5 sm:p-7 shadow-md space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5 max-w-2xl">
+            <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#FCD34D]">
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>{subText.econSaasBadge}</span>
+            </div>
+            <h2 className="font-display font-bold text-xl sm:text-2xl tracking-tight text-white">
+              {subText.econSaasTitle}
+            </h2>
+            <p className="text-xs sm:text-sm text-teal-100/90 leading-relaxed">
+              {subText.econSaasSub}
+            </p>
+          </div>
+
+          <div className="px-4 py-3 rounded-xl bg-white/10 border border-white/15 backdrop-blur-xs shrink-0">
+            <div className="text-[11px] font-semibold text-teal-100">
+              {subText.econVsDarkStoreNote}
+            </div>
+            <div className="mt-1 flex items-center gap-2 font-mono text-xs font-bold">
+              <span className="px-2 py-0.5 rounded bg-emerald-400/20 text-emerald-200 border border-emerald-300/30">
+                PadosiMart: 0% Cut + ₹499/mo
+              </span>
+              <span className="text-teal-200">vs</span>
+              <span className="px-2 py-0.5 rounded bg-rose-500/25 text-rose-200 border border-rose-400/30">
+                Dark Stores: 25–30% Cut
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+          <div className="rounded-xl bg-white/10 border border-white/15 p-4">
+            <div className="text-xs font-medium text-teal-100 flex items-center gap-1.5">
+              <Coins className="w-3.5 h-3.5 text-[#FCD34D]" />
+              <span>{subText.econFlatFeeLabel}</span>
+            </div>
+            <div className="mt-1.5 font-mono font-extrabold text-2xl text-white tabular-nums">
+              ₹499<span className="text-xs font-semibold text-teal-200">/month</span>
+            </div>
+            <div className="text-[11px] text-teal-100/80 mt-1">
+              Mandatory to list live on 500m App · 0% per-order tax
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-[#F59E0B] text-slate-950 p-4 shadow-xs">
+            <div className="text-xs font-bold text-slate-900/80 flex items-center gap-1.5">
+              <TrendingUp className="w-3.5 h-3.5 text-slate-950" />
+              <span>{subText.econ100KiranasLabel}</span>
+            </div>
+            <div className="mt-1.5 font-mono font-extrabold text-2xl text-slate-950 tabular-nums">
+              ₹49,900<span className="text-xs font-bold text-slate-900/80">/mo</span>
+            </div>
+            <div className="text-[11px] font-semibold text-slate-900/85 mt-1">
+              ₹5.98L+ Annual Recurring Revenue per 100 Kiranas (Zero Burn)
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-white/10 border border-white/15 p-4">
+            <div className="text-xs font-medium text-teal-100 flex items-center gap-1.5">
+              <Store className="w-3.5 h-3.5 text-[#FCD34D]" />
+              <span>{subText.econLiveActiveLabel}</span>
+            </div>
+            <div className="mt-1.5 font-mono font-extrabold text-2xl text-white tabular-nums">
+              {subscribedStores.length} / {stores.length}{' '}
+              <span className="text-xs font-semibold text-emerald-300">
+                (₹{(subscribedStores.length * 499).toLocaleString('en-IN')}/mo)
+              </span>
+            </div>
+            <div className="text-[11px] text-teal-100/80 mt-1">
+              Live synced from Merchant Subscription Gating
             </div>
           </div>
         </div>

@@ -22,16 +22,22 @@ PadosiMart connects neighborhood shoppers with 3+ local Kirana stores within a 5
 PadosiMart unifies three live, synchronized views in one mobile-first web application:
 
 - **Customer App (Shopper View):**
-  - **AI Hinglish Voice-to-Cart Bar** (Web Speech API `hi-IN`/`en-IN` + text + 1-tap demo chips).
+  - **AI Hinglish Voice-to-Cart Bar** (Web Speech API `hi-IN`/`en-IN` + Gemini audio transcription + text + 1-tap demo chips).
+  - **AI "Parchi" Scanner (Photo-to-Cart):** Upload or snap a photo of a handwritten Hindi/Hinglish/English grocery slip—or run the 1-click **Demo Handwritten Parchi**—and watch Gemini Vision extract items with live multi-shop routing tags and 1-click Add All to Cart.
+  - **AI "Aaj Kya Banaye?" Budget Bundle Maker:** Collapsible combo generator with custom `₹` budget input and 3 one-tap combos (*₹150 Shaam ki Chai & Snacks*, *₹300 Morning Breakfast Combo*, *₹500 Weekly Kitchen Essentials*) built strictly from currently IN-STOCK neighborhood items.
   - **Aggregated 500m Neighborhood Catalog** pooling live inventory across *Sharma Kirana Store (180m)*, *Gupta General Store (310m)*, and *Patel Daily Needs (440m)*.
   - **AI Smart Split-Router & Substitute Advisor** that automatically fulfills out-of-stock items from the next nearest stocked Kirana and suggests smart local substitutes if an item is unavailable everywhere.
   - **Live 500m Google Maps System** with store pins, walking route polylines, opt-in GPS centering, and animated helper-on-foot delivery tracking.
   - **Verified Neighbor Smart Khata Gate** (Verified neighbors unlock COD + Smart Khata credit; Guests are limited to COD).
   - **Live 4-Step Delivery Tracker**, WhatsApp reorder link, and **Post-Delivery 1–5 Star Rating & Feedback**.
 - **Merchant App (Dukaandar Dashboard):**
-  - **Store Switcher** across all 3 neighborhood Kiranas with live KPI strip (Orders, 100% Margin Kept, ₹499/mo Flat SaaS, Pending Khata, Live Customer Star Rating).
-  - **Live Incoming Orders & Auto-Billing Queue** with synthesized chime + Hinglish spoken voice alerts (`window.speechSynthesis`), zero-math-error digital bills, and 1-tap progression (*Accept & Auto-Bill → Dispatch Helper on Foot → Mark Delivered*).
-  - **High-Demand Restock Alerts** flagging items that consistently sell out within 24 hours based on stock-out & order velocity, with 1-tap restock and distributor WhatsApp ordering.
+  - **Store Switcher** across all 3 neighborhood Kiranas with live KPI strip (Orders, 100% Margin Kept, ₹499/mo Flat SaaS, Pending Khata, Live Customer Star Rating) plus **Live Operations** & **Order History (7-Day Revenue Chart)** sub-tabs.
+  - **Live Incoming Orders & Auto-Billing Queue** with real-time counter ping chime, visual radar banner, natural human Hinglish voice alerts (`gemini-3.8-flash-tts`), zero-math-error digital bills, and 1-tap progression (*Accept & Auto-Bill → Dispatch Helper on Foot → Mark Delivered*).
+  - **AI Merchant Growth Toolkit (AI Growth & Insights):**
+    - **AI Local WhatsApp Promo Generator** (Rainy Day Chai-Maggi Deal, Morning Fresh Milk Alert, Weekend Atta & Oil Offer, or custom deal → catchy Hinglish broadcast offer + 1-click WhatsApp share).
+    - **AI Smart Restock Alert Card** dynamically scanning the selected store's out-of-stock SKUs with actionable distributor recommendations and 1-tap **Mark All Restocked**.
+    - **AI Khata Trust Score (Fraud Protection)** inside the Smart Khata Ledger showing per-neighbor AI Trust Scores & safe credit limits alongside a `High Risk / Unverified → COD Only` safeguard.
+  - **Neighborhood Order Hotspot Mini-Heatmap** (Google Maps + Deck.gl) & **24h High-Demand Restock Alerts**.
   - **AI Voice Stock Sync & 1-Tap Inventory** that immediately updates Customer App routing across browser tabs.
   - **Smart Khata Ledger** with one-click polite Hinglish AI WhatsApp reminders and settlement tracking.
 - **Unit Economics & Impact (For Judges):**
@@ -39,25 +45,29 @@ PadosiMart unifies three live, synchronized views in one mobile-first web applic
 
 ---
 
-## AI Architecture (`gemini-4-hydrogen` + Resilient Fallback)
+## AI Architecture (`gemini-2.5-flash` / `gemini-4-hydrogen` + Live Voice & Resilient Fallback)
 
-All live Gemini AI calls run securely through server-side Express routes (`/api/ai/*`) using `@google/genai` with `gemini-4-hydrogen` and strict JSON `responseSchema` enforcement, paired with a zero-latency local Hinglish engine fallback so the live demo never crashes even offline:
+All live Gemini AI calls run securely through server-side Express routes (`/api/ai/*` and `/api/live`) using `@google/genai` with strict JSON `responseSchema` enforcement, paired with a zero-latency local Hinglish engine fallback so the live demo never crashes even offline:
 
 | Feature | Server Endpoint | Gemini Capability | Local Fallback |
 | --- | --- | --- | --- |
 | **1. Hinglish Voice-to-Cart** | `POST /api/ai/parse-cart` | Structured JSON `{ itemId, quantity }` + friendly 1-line Hinglish confirmation; maps synonyms (`doodh`, `aata`, `namak`, `tel`, `anda`, `chai patti`) | Rule-based multi-segment Hinglish + Hindi numeral parser |
-| **2. Smart Split-Router & Substitute Advisor** | `POST /api/ai/split-advisor` | Concise split-routing explanation + 1 smart local in-stock substitute for unavailable items | Category & Kirana staple substitute matcher |
-| **3. Merchant AI Voice Stock Sync** | `POST /api/ai/parse-stock` | Structured JSON `{ itemId, inStock }` from Hinglish commands (*"Aaj doodh khatam ho gaya"*, *"Atta wapas aa gaya"*) | Hinglish stock-in / stock-out intent detector |
-| **4. Smart Khata WhatsApp Writer** | `POST /api/ai/khata-reminder` | Culturally polite Hinglish neighbor reminder personalized with customer name, items, and ₹ balance | Polite neighborly Hinglish WhatsApp template |
+| **2. AI "Parchi" Scanner (Photo-to-Cart)** | `POST /api/ai/scan-parchi` | `gemini-2.5-flash` multimodal Vision extracts handwritten Hindi/Hinglish/English grocery lists into catalog `{ itemId, quantity }` with live multi-shop routing | Instant local Hinglish parchi parser & Demo Handwritten Parchi |
+| **3. AI "Aaj Kya Banaye?" Budget Bundle Maker** | `POST /api/ai/budget-bundle` | `gemini-2.5-flash` builds an optimized Indian meal/essentials combo strictly from currently IN-STOCK items within the shopper's `₹` budget | Budget-aware Indian combo knapsack builder |
+| **4. Smart Split-Router & Substitute Advisor** | `POST /api/ai/split-advisor` | Concise split-routing explanation + 1 smart local in-stock substitute for unavailable items | Category & Kirana staple substitute matcher |
+| **5. Merchant AI Voice Stock Sync** | `POST /api/ai/parse-stock` | Structured JSON `{ itemId, inStock }` from Hinglish commands (*"Aaj doodh khatam ho gaya"*, *"Atta wapas aa gaya"*) | Hinglish stock-in / stock-out intent detector |
+| **6. AI Merchant Growth Toolkit (Promos & Restock)** | `POST /api/ai/merchant-promo`, `POST /api/ai/restock-insight` | `gemini-2.5-flash` generates polite Hinglish WhatsApp local deals and dynamic out-of-stock distributor restock alerts | Curated local Kirana promo & restock advisor templates |
+| **7. Smart Khata WhatsApp Writer & Trust Score** | `POST /api/ai/khata-reminder` | Culturally polite Hinglish neighbor reminder personalized with customer name, items, and ₹ balance + AI Trust Score fraud protection | Polite neighborly Hinglish WhatsApp template |
+| **8. Live Human Voice AI & Mic Transcription** | `WS /api/live`, `POST /api/ai/tts`, `POST /api/ai/transcribe` | `gemini-3.8-live` two-way calls, `gemini-3.8-flash-tts` natural human Hinglish voice personas, and `gemini-3.5-transcribe` audio transcription | Browser Web Speech & Audio fallback |
 
 ---
 
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS v4, Lucide React
-- **Backend / AI Proxy:** Node.js, Express, `@google/genai` (`gemini-4-hydrogen`)
-- **Maps & Routing:** Google Maps Platform (`@vis.gl/react-google-maps`, `AdvancedMarker`, `Circle`, modern Routes API `Route.computeRoutes` walking routes)
-- **Voice & Sync:** Browser Web Speech API (`hi-IN` / `en-IN`), Web Audio API counter chime, `window.speechSynthesis` Hinglish order announcer, `localStorage` + cross-tab `storage` event live state sync
+- **Backend / AI Proxy:** Node.js, Express, `ws`, `@google/genai` (`gemini-2.5-flash`, `gemini-4-hydrogen`, `gemini-3.8-live`, `gemini-3.8-flash-tts`, `gemini-3.5-transcribe`)
+- **Maps & Routing:** Google Maps Platform (`@vis.gl/react-google-maps`, `AdvancedMarker`, `Circle`, modern Routes API `Route.computeRoutes` walking routes, Deck.gl `HeatmapLayer`)
+- **Voice & Sync:** Gemini Live API & Flash TTS natural human speech, Browser Web Speech API (`hi-IN` / `en-IN`), Web Audio API counter ping chime, `localStorage` + cross-tab `storage` event live state sync
 
 ---
 

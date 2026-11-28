@@ -20,7 +20,6 @@ import {
 import { useStore } from '../context/StoreContext';
 import {
   DEFAULT_NEIGHBORHOOD_CENTER,
-  KIRANA_STORES,
   PRODUCTS,
   offsetLatLng,
 } from '../data/seed';
@@ -363,7 +362,7 @@ export function NeighborhoodMap({
   focusedStoreId,
   activeOrder,
 }: NeighborhoodMapProps) {
-  const { inventory, shopRoutingGroups, showToast } = useStore();
+  const { stores, subscribedStores, inventory, shopRoutingGroups, showToast } = useStore();
   const { apiKey, loading } = useMapsApiKey();
 
   const [anchorCenter, setAnchorCenter] = useState<LatLng>(DEFAULT_NEIGHBORHOOD_CENTER);
@@ -372,10 +371,16 @@ export function NeighborhoodMap({
   const [selectedStoreInfo, setSelectedStoreInfo] = useState<StoreId | null>(null);
   const [routeMetrics, setRouteMetrics] = useState<Record<string, RouteSummaryMetric>>({});
 
+  // Strict Customer visibility: Customer map ONLY displays active subscribed partner stores
+  const visibleStores = useMemo(
+    () => (mode === 'merchant' ? stores : subscribedStores),
+    [mode, stores, subscribedStores],
+  );
+
   // Compute coordinates relative to current neighborhood anchor
   const storePositions = useMemo<Record<StoreId, LatLng>>(() => {
-    const result = {} as Record<StoreId, LatLng>;
-    for (const store of KIRANA_STORES) {
+    const result: Record<StoreId, LatLng> = {};
+    for (const store of stores) {
       result[store.id] = offsetLatLng(
         anchorCenter,
         store.offsetMeters.north,
@@ -383,7 +388,7 @@ export function NeighborhoodMap({
       );
     }
     return result;
-  }, [anchorCenter]);
+  }, [anchorCenter, stores]);
 
   const customerPosition = useMemo<LatLng>(() => {
     const offset = activeCustomerProfile?.offsetMeters ?? { north: 0, east: 0 };
@@ -392,15 +397,17 @@ export function NeighborhoodMap({
 
   // Determine which Kirana stores have active walking routes to render
   const activeRouteConfigs = useMemo(() => {
-    const primaryStoreId = KIRANA_STORES[0].id;
+    const primaryStore = subscribedStores[0] ?? visibleStores[0] ?? null;
+    const primaryStoreId = primaryStore?.id ?? '';
 
     if (mode === 'merchant' && focusedStoreId) {
-      const store = KIRANA_STORES.find((s) => s.id === focusedStoreId) ?? KIRANA_STORES[0];
+      const store = stores.find((s) => s.id === focusedStoreId) ?? stores[0];
+      if (!store) return [];
       const activeSplit = activeOrder?.splits.find((s) => s.storeId === focusedStoreId);
       return [
         {
           store,
-          origin: storePositions[store.id],
+          origin: storePositions[store.id] ?? anchorCenter,
           destination: customerPosition,
           isSplitRoute: Boolean(activeSplit?.wasReroutedFromPrimary),
           isWalkingNow: activeSplit?.status === 'walking',
@@ -408,41 +415,55 @@ export function NeighborhoodMap({
       ];
     }
 
-    // Customer view: show active confirmed order splits first, otherwise live cart routing, otherwise nearest store
+    // Customer view: show active confirmed order splits first, otherwise live cart routing, otherwise nearest subscribed store
     if (activeOrder && activeOrder.splits.length > 0) {
-      return activeOrder.splits.map((split) => {
-        const store = KIRANA_STORES.find((s) => s.id === split.storeId) ?? KIRANA_STORES[0];
-        return {
-          store,
-          origin: storePositions[store.id],
-          destination: customerPosition,
-          isSplitRoute: split.storeId !== primaryStoreId,
-          isWalkingNow: split.status === 'walking',
-        };
-      });
+      return activeOrder.splits
+        .map((split) => {
+          const store = stores.find((s) => s.id === split.storeId);
+          if (!store) return null;
+          return {
+            store,
+            origin: storePositions[store.id] ?? anchorCenter,
+            destination: customerPosition,
+            isSplitRoute: split.storeId !== primaryStoreId,
+            isWalkingNow: split.status === 'walking',
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
     }
 
     if (shopRoutingGroups.length > 0) {
       return shopRoutingGroups.map((group) => ({
         store: group.store,
-        origin: storePositions[group.store.id],
+        origin: storePositions[group.store.id] ?? anchorCenter,
         destination: customerPosition,
         isSplitRoute: group.store.id !== primaryStoreId,
         isWalkingNow: false,
       }));
     }
 
-    const defaultStore = KIRANA_STORES[0];
+    if (!primaryStore) return [];
     return [
       {
-        store: defaultStore,
-        origin: storePositions[defaultStore.id],
+        store: primaryStore,
+        origin: storePositions[primaryStore.id] ?? anchorCenter,
         destination: customerPosition,
         isSplitRoute: false,
         isWalkingNow: false,
       },
     ];
-  }, [mode, focusedStoreId, activeOrder, shopRoutingGroups, storePositions, customerPosition]);
+  }, [
+    mode,
+    focusedStoreId,
+    activeOrder,
+    shopRoutingGroups,
+    storePositions,
+    customerPosition,
+    stores,
+    subscribedStores,
+    visibleStores,
+    anchorCenter,
+  ]);
 
   // Clear stale route metrics when active route store list changes
   const activeStoreIdsKey = activeRouteConfigs.map((r) => r.store.id).join(',');
@@ -458,10 +479,15 @@ export function NeighborhoodMap({
   }, [activeStoreIdsKey]);
 
   const mapCenter =
-    mode === 'merchant' && focusedStoreId ? storePositions[focusedStoreId] : customerPosition;
+    mode === 'merchant' && focusedStoreId && storePositions[focusedStoreId]
+      ? storePositions[focusedStoreId]
+      : customerPosition;
 
   const assignedCountByStore = useMemo<Record<StoreId, number>>(() => {
-    const counts: Record<StoreId, number> = { sharma: 0, gupta: 0, patel: 0 };
+    const counts: Record<StoreId, number> = {};
+    for (const st of stores) {
+      counts[st.id] = 0;
+    }
     if (activeOrder) {
       for (const split of activeOrder.splits) {
         counts[split.storeId] = split.items.reduce((sum, i) => sum + i.quantity, 0);
@@ -472,7 +498,7 @@ export function NeighborhoodMap({
       }
     }
     return counts;
-  }, [activeOrder, shopRoutingGroups]);
+  }, [activeOrder, shopRoutingGroups, stores]);
 
   // Opt-in browser geolocation (only runs when user clicks button)
   function handleUseCurrentLocation() {
@@ -621,8 +647,8 @@ export function NeighborhoodMap({
                 </div>
               </AdvancedMarker>
 
-              {/* 3 Neighborhood Kirana Store Pins */}
-              {KIRANA_STORES.map((store) => {
+              {/* Active Subscribed Neighborhood Kirana Store Pins */}
+              {visibleStores.map((store) => {
                 const storeInv = inventory[store.id] ?? {};
                 const inStockCount = PRODUCTS.filter((p) => storeInv[p.id]).length;
                 const routeCfg = activeRouteConfigs.find((r) => r.store.id === store.id);
@@ -634,7 +660,7 @@ export function NeighborhoodMap({
                   <StorePinMarker
                     key={store.id}
                     store={store}
-                    position={storePositions[store.id]}
+                    position={storePositions[store.id] ?? anchorCenter}
                     inStockCount={inStockCount}
                     isPrimaryAssigned={isPrimaryAssigned}
                     isSplitAssigned={isSplitAssigned}

@@ -1,8 +1,10 @@
 import { HelpCircle, Info, Settings, Store } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
 import { useStore } from '../context/StoreContext';
 
 export function Footer() {
   const { activeTab, setActiveTab } = useStore();
+  const { t } = useLanguage();
 
   const navigate = (tab: 'customer' | 'merchant' | 'economics' | 'settings' | 'about' | 'help') => {
     setActiveTab(tab);
@@ -19,7 +21,7 @@ export function Footer() {
           <div>
             <div className="font-display font-bold text-sm text-slate-900">PadosiMart</div>
             <div className="text-[11px] text-slate-500">
-              Zero-Inventory Quick Commerce · 500m Neighborhood Walk Delivery
+              {t.footer.tagline}
             </div>
           </div>
         </div>
@@ -35,7 +37,7 @@ export function Footer() {
             }`}
           >
             <Settings className="w-3.5 h-3.5" />
-            <span>Settings</span>
+            <span>{t.nav.settings}</span>
           </button>
 
           <button
@@ -48,7 +50,7 @@ export function Footer() {
             }`}
           >
             <Info className="w-3.5 h-3.5" />
-            <span>About Us</span>
+            <span>{t.nav.aboutUs}</span>
           </button>
 
           <button
@@ -61,7 +63,7 @@ export function Footer() {
             }`}
           >
             <HelpCircle className="w-3.5 h-3.5" />
-            <span>Help & Support</span>
+            <span>{t.footer.helpSupport}</span>
           </button>
         </nav>
       </div>

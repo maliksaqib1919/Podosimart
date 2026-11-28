@@ -1,12 +1,14 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Info, X } from 'lucide-react';
+import { AudioWaveform, CheckCircle2, Info, X } from 'lucide-react';
 import { AIEngineModal } from './components/AIEngineModal';
 import { CustomerView } from './components/CustomerView';
 import { EconomicsView } from './components/EconomicsView';
 import { Footer } from './components/Footer';
 import { InfoHubView } from './components/InfoHubView';
+import { LiveVoiceAssistant } from './components/LiveVoiceAssistant';
 import { MerchantView } from './components/MerchantView';
 import { Navbar } from './components/Navbar';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { StoreProvider, useStore } from './context/StoreContext';
 
 function ToastBanner() {
@@ -57,7 +59,9 @@ function ToastBanner() {
 
 function PadosiMartShell() {
   const { activeTab } = useStore();
+  const { t } = useLanguage();
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
 
   useEffect(() => {
@@ -69,7 +73,7 @@ function PadosiMartShell() {
   const isInfoHub = activeTab === 'settings' || activeTab === 'about' || activeTab === 'help';
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 flex flex-col">
+    <div className="min-h-screen padosi-canvas text-slate-900 flex flex-col">
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -86,7 +90,10 @@ function PadosiMartShell() {
           </span>
         </div>
       )}
-      <Navbar onOpenAISettings={() => setAiModalOpen(true)} />
+      <Navbar
+        onOpenAISettings={() => setAiModalOpen(true)}
+        onOpenLiveVoice={() => setLiveVoiceOpen(true)}
+      />
       <main className="flex-1">
         {activeTab === 'customer' && <CustomerView />}
         {activeTab === 'merchant' && <MerchantView />}
@@ -94,16 +101,35 @@ function PadosiMartShell() {
         {isInfoHub && <InfoHubView />}
       </main>
       <Footer />
+
+      {/* Floating Live Voice AI Quick Button */}
+      <button
+        type="button"
+        onClick={() => setLiveVoiceOpen(true)}
+        aria-label="Open PadosiMart Live Voice Conversation"
+        className="fixed bottom-20 md:bottom-6 right-4 sm:right-6 z-40 px-4 py-3 rounded-2xl bg-[#0F766E] hover:bg-[#115E59] text-white shadow-lg border border-teal-500/40 flex items-center gap-2 text-xs font-bold transition-all cursor-pointer"
+      >
+        <span className="relative flex h-2.5 w-2.5">
+          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#F59E0B] opacity-75" />
+          <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-[#F59E0B]" />
+        </span>
+        <AudioWaveform className="w-4 h-4 shrink-0" />
+        <span className="hidden sm:inline">{t.assistant.floatingCta}</span>
+      </button>
+
       <ToastBanner />
       <AIEngineModal open={aiModalOpen} onClose={() => setAiModalOpen(false)} />
+      <LiveVoiceAssistant open={liveVoiceOpen} onClose={() => setLiveVoiceOpen(false)} />
     </div>
   );
 }
 
 export default function App() {
   return (
-    <StoreProvider>
-      <PadosiMartShell />
-    </StoreProvider>
+    <LanguageProvider>
+      <StoreProvider>
+        <PadosiMartShell />
+      </StoreProvider>
+    </LanguageProvider>
   );
 }
