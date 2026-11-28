@@ -1474,36 +1474,49 @@ export function getVoiceVerificationReadback(
   itemCount: number,
   totalAmount: number,
   pin: string,
+  itemizedBillSummary?: string,
 ): string {
+  const billDetails = itemizedBillSummary?.trim();
+  const pinLen = pin.length;
   switch (language) {
     case 'en-IN':
-      return `You have ${itemCount} item${itemCount > 1 ? 's' : ''} totaling ${totalAmount} rupees. To confirm your order, please say confirmation code ${pin}.`;
+      return billDetails
+        ? `Quick bill check: ${billDetails}, total ${totalAmount} rupees with zero delivery fee. Please speak your ${pinLen}-digit Voice PIN ${pin} or tap it on screen to confirm!`
+        : `Your ${itemCount} item${itemCount > 1 ? 's' : ''} total ${totalAmount} rupees with zero delivery fee. Please speak your ${pinLen}-digit Voice PIN ${pin} or tap it on screen to confirm!`;
     case 'hi-Latn':
-      return `Aapke ${itemCount} items ka total ${totalAmount} rupaye hai. Order pakka karne ke liye confirmation code ${pin} boliye.`;
+      return billDetails
+        ? `Bilkul ji! Aapka bill hai: ${billDetails}, kul ${totalAmount} rupaye zero delivery fee ke saath. Order confirm karne ke liye apna ${pinLen}-digit Voice PIN ${pin} bolein ya screen par dabayein.`
+        : `Bilkul ji! Aapke ${itemCount} items ka kul total ${totalAmount} rupaye hai. Order confirm karne ke liye apna ${pinLen}-digit Voice PIN ${pin} bolein ya screen par dabayein.`;
     case 'hi-IN':
-      return `आपके ${itemCount} आइटम का कुल बिल ${totalAmount} रुपये है। ऑर्डर पक्का करने के लिए कन्फर्मेशन कोड ${pin} बोलिए।`;
+      return billDetails
+        ? `बिल्कुल जी! आपका बिल है: ${billDetails}, कुल ${totalAmount} रुपये ज़ीरो डिलीवरी फी के साथ। ऑर्डर पक्का करने के लिए अपना ${pinLen}-डिजिट वॉइस पिन ${pin} बोलिए या स्क्रीन पर दबाइए।`
+        : `बिल्कुल जी! आपके ${itemCount} आइटम का कुल बिल ${totalAmount} रुपये है। ऑर्डर पक्का करने के लिए अपना ${pinLen}-डिजिट वॉइस पिन ${pin} बोलिए या स्क्रीन पर दबाइए।`;
     case 'bn-IN':
-      return `আপনার ${itemCount}টি আইটেমের মোট বিল ${totalAmount} টাকা। অর্ডার পাকা করতে কনফার্মেশন কোড ${pin} বলুন।`;
+      return billDetails
+        ? `নিশ্চয়ই! আপনার বিল হলো: ${billDetails}, মোট ${totalAmount} টাকা জিরো ডেলিভারি চার্জ। অর্ডার কনফার্ম করতে আপনার ${pinLen}-সংখ্যার ভয়েস পিন ${pin} বলুন অথবা স্ক্রিনে চাপুন।`
+        : `নিশ্চয়ই! আপনার ${itemCount}টি আইটেমের মোট বিল ${totalAmount} টাকা। অর্ডার কনফার্ম করতে আপনার ${pinLen}-সংখ্যার ভয়েস পিন ${pin} বলুন অথবা স্ক্রিনে চাপুন।`;
     case 'mr-IN':
-      return `तुमच्या ${itemCount} वस्तूंचे एकूण बिल ${totalAmount} रुपये आहे. ऑर्डर पक्की करण्यासाठी कन्फर्मेशन कोड ${pin} बोला.`;
+      return billDetails
+        ? `नक्कीच! तुमचे बिल आहे: ${billDetails}, एकूण ${totalAmount} रुपये झिरो डिलिव्हरी चार्जसह. ऑर्डर कन्फर्म करण्यासाठी तुमचा ${pinLen}-अंकी व्हॉइस पिन ${pin} बोला किंवा स्क्रीनवर दाबा.`
+        : `नक्कीच! तुमच्या ${itemCount} वस्तूंचे एकूण बिल ${totalAmount} रुपये आहे. ऑर्डर कन्फर्म करण्यासाठी तुमचा ${pinLen}-अंकी व्हॉइस पिन ${pin} बोला किंवा स्क्रीनवर दाबा.`;
   }
 }
 
 export function getVoiceVerifiedConfirmationLine(
   language: AppLanguage,
-  orderId: string,
+  _orderId: string,
 ): string {
   switch (language) {
     case 'en-IN':
-      return `Code verified! Your order ${orderId} is confirmed and sent to your neighborhood Kirana right now.`;
+      return `PIN verified! Your order has been placed and our delivery partner is heading out right now!`;
     case 'hi-Latn':
-      return `Code verified! Aapka order confirm ho gaya hai aur dukaandar ko bhej diya gaya hai.`;
+      return `PIN verify ho gaya! Aapka order place ho chuka hai, delivery partner nikal raha hai.`;
     case 'hi-IN':
-      return `कोड वेरीफाई हो गया! आपका ऑर्डर कन्फर्म हो गया है और दुकानदार को भेज दिया गया है।`;
+      return `पिन वेरीफाई हो गया! आपका ऑर्डर प्लेस हो चुका है, डिलीवरी पार्टनर निकल रहा है।`;
     case 'bn-IN':
-      return `কোড ভেরিফাই হয়েছে! আপনার অর্ডার কনফার্ম হয়ে গেছে এবং দোকানদারের কাছে পাঠানো হয়েছে।`;
+      return `পিন ভেরিফাই হয়ে গেছে! আপনার অর্ডার প্লেস হয়ে গেছে, ডেলিভারি পার্টনার বেরিয়ে পড়ছে।`;
     case 'mr-IN':
-      return `कोड व्हेरिफाय झाला! तुमची ऑर्डर कन्फर्म झाली आहे आणि दुकानदाराकडे पाठवली आहे.`;
+      return `पिन व्हेरिफाय झाला! तुमची ऑर्डर प्लेस झाली आहे, डिलिव्हरी पार्टनर निघत आहे.`;
   }
 }
 
@@ -1515,28 +1528,28 @@ export function getVoiceWrongPinRetryLine(
   if (returningToOrder) {
     switch (language) {
       case 'en-IN':
-        return `Code did not match twice — no order placed. You can edit your items anytime.`;
+        return `PIN did not match twice — no order placed. You can edit your items anytime.`;
       case 'hi-Latn':
-        return `Code 2 baar match nahi hua — order place nahi kiya hai. Aap aaram se apne items edit kar sakte hain.`;
+        return `PIN 2 baar match nahi hua — order place nahi kiya hai. Aap aaram se apne items edit kar sakte hain.`;
       case 'hi-IN':
-        return `कोड 2 बार मैच नहीं हुआ — ऑर्डर प्लेस नहीं हुआ है। आप अपने आइटम बदल सकते हैं।`;
+        return `पिन 2 बार मैच नहीं हुआ — ऑर्डर प्लेस नहीं हुआ है। आप अपने आइटम बदल सकते हैं।`;
       case 'bn-IN':
-        return `কোড ২ বার মেলেনি — অর্ডার প্লেস করা হয়নি। আপনি সহজেই আইটেম পরিবর্তন করতে পারেন।`;
+        return `পিন ২ বার মেলেনি — অর্ডার প্লেস করা হয়নি। আপনি সহজেই আইটেম পরিবর্তন করতে পারেন।`;
       case 'mr-IN':
-        return `कोड २ वेळा जुळला नाही — ऑर्डर प्लेस झालेली नाही. तुम्ही तुमच्या वस्तू बदलू शकता.`;
+        return `पिन २ वेळा जुळला नाही — ऑर्डर प्लेस झालेली नाही. तुम्ही तुमच्या वस्तू बदलू शकता.`;
     }
   }
   switch (language) {
     case 'en-IN':
-      return `That code didn't match. Please say "Confirm ${pin}" clearly, or tap Verify & Lock.`;
+      return `That PIN didn't match. Please try speaking your ${pin.length}-digit Voice PIN ${pin} once more, or tap it on screen.`;
     case 'hi-Latn':
-      return `Code match nahi hua ji. Kripya screen par dikh raha code "${pin}" saaf boliye, ya Confirm button dabaiye.`;
+      return `PIN match nahi hua ji. Ek baar phir apna ${pin.length}-digit Voice PIN ${pin} saaf bolein ya keypad par dabayein.`;
     case 'hi-IN':
-      return `कोड मैच नहीं हुआ जी। कृपया स्क्रीन पर दिख रहा कोड "${pin}" साफ़ बोलिए, या कन्फर्म बटन दबाइए।`;
+      return `पिन मैच नहीं हुआ जी। एक बार फिर अपना ${pin.length}-डिजिट वॉइस पिन ${pin} साफ़ बोलिए या कीपैड पर दबाइए।`;
     case 'bn-IN':
-      return `কোড মেলেনি। অনুগ্রহ করে স্ক্রিনের কোড "${pin}" স্পষ্ট করে বলুন, অথবা কনফার্ম বোতাম চাপুন।`;
+      return `পিন মেলেনি। আরেকবার আপনার ${pin.length}-সংখ্যার ভয়েস পিন ${pin} স্পষ্ট করে বলুন অথবা কিপ্যাডে চাপুন।`;
     case 'mr-IN':
-      return `कोड जुळला नाही. कृपया स्क्रीनवरील कोड "${pin}" स्पष्ट बोला, किंवा कन्फर्म बटण दाबा.`;
+      return `पिन जुळला नाही. आणखी एकदा तुमचा ${pin.length}-अंकी व्हॉइस पिन ${pin} स्पष्ट बोला किंवा कीपॅडवर दाबा.`;
   }
 }
 

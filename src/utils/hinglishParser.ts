@@ -411,41 +411,111 @@ export function isRemoveItemIntentPhrase(transcript: string): boolean {
   return REMOVE_ITEM_PATTERNS.some((p) => cleaned.includes(p));
 }
 
+const SIMPLE_AFFIRMATIVE_PATTERNS = new Set([
+  'haan',
+  'han',
+  'ha',
+  'haan ji',
+  'hanji',
+  'han ji',
+  'ji haan',
+  'ji han',
+  'yes',
+  'yes please',
+  'yeah',
+  'yep',
+  'yup',
+  'ok',
+  'okay',
+  'sure',
+  'bilkul',
+  'done',
+  'confirm',
+  'pakka',
+  'theek hai',
+  'thik hai',
+  'kar do',
+  'kardo',
+  'place karo',
+  'हाँ',
+  'हां',
+  'जी हाँ',
+  'बिल्कुल',
+  'হ্যাঁ',
+  'হ্যাঁ করুন',
+  'हो',
+  'होय',
+  'नक्की',
+  'aama',
+  'sari',
+]);
+
+export function isSimpleAffirmativePhrase(transcript: string): boolean {
+  const cleaned = toAsciiDigits(transcript)
+    .toLowerCase()
+    .replace(/[।.,!?'"()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return false;
+  if (isCancelIntentPhrase(cleaned)) return false;
+  if (SIMPLE_AFFIRMATIVE_PATTERNS.has(cleaned)) return true;
+  return /^(?:haan|han|yes|yeah|ok|okay|ji|bilkul)\s+(?:kar\s*do|kardo|place|confirm|pakka|order|bhej\s*do|please|ji)$/i.test(
+    cleaned,
+  );
+}
+
 const SINGLE_DIGIT_WORDS: Record<string, string> = {
   zero: '0',
   oh: '0',
   shunya: '0',
+  poojyam: '0',
   'शून्य': '0',
   'शुन्य': '0',
   'শূন্য': '0',
   one: '1',
+  won: '1',
   ek: '1',
   aik: '1',
+  onnu: '1',
+  onru: '1',
   'एक': '1',
   'এক': '1',
   two: '2',
   to: '2',
   too: '2',
+  tu: '2',
   do: '2',
   don: '2',
+  dui: '2',
+  rendu: '2',
+  irandu: '2',
   'दो': '2',
   'दोन': '2',
   'দুই': '2',
   three: '3',
+  tree: '3',
+  free: '3',
   teen: '3',
   tin: '3',
+  moonu: '3',
+  moondru: '3',
   'तीन': '3',
   'তিন': '3',
   four: '4',
   for: '4',
+  fore: '4',
   char: '4',
   chaar: '4',
+  naalu: '4',
+  naangu: '4',
   'चार': '4',
   'চার': '4',
   five: '5',
   paanch: '5',
   panch: '5',
   paach: '5',
+  anju: '5',
+  ainthu: '5',
   'पांच': '5',
   'पाँच': '5',
   'पाच': '5',
@@ -453,7 +523,9 @@ const SINGLE_DIGIT_WORDS: Record<string, string> = {
   six: '6',
   chhe: '6',
   cheh: '6',
+  choy: '6',
   saha: '6',
+  aaru: '6',
   'छह': '6',
   'छे': '6',
   'सहा': '6',
@@ -461,17 +533,21 @@ const SINGLE_DIGIT_WORDS: Record<string, string> = {
   seven: '7',
   saat: '7',
   sat: '7',
+  ezhu: '7',
   'सात': '7',
   'সাত': '7',
   eight: '8',
+  ate: '8',
   aath: '8',
   ath: '8',
+  ettu: '8',
   'आठ': '8',
   'আট': '8',
   nine: '9',
   nau: '9',
   nav: '9',
   noy: '9',
+  ombathu: '9',
   'नौ': '9',
   'नऊ': '9',
   'নয়': '9',
@@ -608,15 +684,15 @@ const INDIC_TWO_DIGIT_WORDS: Record<string, string> = {
 };
 
 /**
- * Matches a spoken/typed 2-digit Voice Confirmation PIN across English, Hinglish,
- * Hindi (Devanagari), Bengali, and Marathi — supporting exact digits ("22", "confirm 22", "code 22"),
- * spaced digits ("2 2"), split tens+ones ("20 2", "20 two", "twenty2"), "double 2" / "double two",
- * digit-by-digit words ("two two", "do do", "दो दो"), and compound 2-digit words
- * ("twenty two", "twenty-two", "bais", "baais", "बाईस", "পঁচাত্তর").
+ * Matches a spoken/typed 4-digit (e.g. "1234") or 2-digit Voice Confirmation PIN across
+ * English, Hinglish, Hindi (Devanagari), Bengali, Marathi, and Tamil — supporting exact digits
+ * ("1234", "pin 1234"), spaced digits ("1 2 3 4", "12 34"), spoken single digits
+ * ("one two three four", "ek do teen char", "एक दो तीन चार", "onnu rendu moonu naalu"),
+ * and spoken 2-digit pairs ("twelve thirty four", "barah chauntis").
  */
 export function doesTranscriptMatchPin(transcript: string, pin: string): boolean {
   const expectedPin = toAsciiDigits(pin).trim();
-  if (!expectedPin || expectedPin.length !== 2) return false;
+  if (!expectedPin || (expectedPin.length !== 2 && expectedPin.length !== 4)) return false;
   if (isCancelIntentPhrase(transcript)) return false;
 
   const normalized = toAsciiDigits(transcript)
@@ -628,65 +704,72 @@ export function doesTranscriptMatchPin(transcript: string, pin: string): boolean
     .trim();
   if (!normalized) return false;
 
-  // 1. Direct exact 2-digit match (e.g. "22", "confirm 22", "code 22", "pakka 22")
+  // 1. Direct exact match (e.g. "1234", "confirm 1234", "pin 1234")
   const exactRegex = new RegExp(`(?:^|\\D)${expectedPin}(?:$|\\D)`);
   if (exactRegex.test(normalized)) return true;
 
-  // 2. Spaced digits match (e.g. "2 2")
-  const spacedRegex = new RegExp(`(?:^|\\D)${expectedPin[0]}\\s+${expectedPin[1]}(?:$|\\D)`);
-  if (spacedRegex.test(normalized)) return true;
+  // 2. Spaced digits match (e.g. "1 2 3 4", "12 34", "2 2")
+  const compactDigitsOnly = normalized.replace(/[^0-9]/g, '');
+  if (compactDigitsOnly.includes(expectedPin)) return true;
 
   const tokens = normalized.split(' ').filter(Boolean);
 
-  // 3. Indic 2-digit number words & English teens/tens ("bais", "baais", "बाईस", "पचहत्तर", "twenty")
-  for (const token of tokens) {
-    if (INDIC_TWO_DIGIT_WORDS[token] === expectedPin) {
-      return true;
-    }
-    if (token in ENGLISH_TEENS && String(ENGLISH_TEENS[token]) === expectedPin) {
-      return true;
-    }
-    if (token in ENGLISH_TENS && String(ENGLISH_TENS[token]) === expectedPin) {
-      return true;
-    }
-  }
-
-  // 4. Tens + ones ("twenty two", "20 2", "20 two", "40 8", "70 five") & "double <digit>" ("double two" -> "22")
-  for (let i = 0; i < tokens.length - 1; i += 1) {
+  // 3. Build unified digit stream across digits, single-digit words, English teens/tens+ones, and Indic 2-digit words
+  const streamParts: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
     const t0 = tokens[i];
     const t1 = tokens[i + 1];
 
-    const tens =
-      ENGLISH_TENS[t0] ??
-      (/^[2-9]0$/.test(t0) ? parseInt(t0, 10) : undefined);
-    const ones =
-      ENGLISH_ONES[t1] ??
-      (/^[1-9]$/.test(t1)
-        ? parseInt(t1, 10)
-        : t1 in SINGLE_DIGIT_WORDS && SINGLE_DIGIT_WORDS[t1] !== '0'
-          ? parseInt(SINGLE_DIGIT_WORDS[t1], 10)
-          : undefined);
-    if (tens !== undefined && ones !== undefined && String(tens + ones) === expectedPin) {
-      return true;
+    if (/^\d+$/.test(t0)) {
+      streamParts.push(t0);
+      continue;
     }
-    if (t0 === 'double' || t0 === 'डबल') {
+
+    if ((t0 === 'double' || t0 === 'डबल') && t1) {
       const digit = /^\d$/.test(t1) ? t1 : SINGLE_DIGIT_WORDS[t1];
-      if (digit && `${digit}${digit}` === expectedPin) {
-        return true;
+      if (digit) {
+        streamParts.push(`${digit}${digit}`);
+        i += 1;
+        continue;
       }
+    }
+
+    if (t0 in ENGLISH_TENS) {
+      const tens = ENGLISH_TENS[t0];
+      const ones: number | undefined = t1
+        ? (ENGLISH_ONES[t1] ??
+          (/^[1-9]$/.test(t1)
+            ? parseInt(t1, 10)
+            : t1 in SINGLE_DIGIT_WORDS && SINGLE_DIGIT_WORDS[t1] !== '0'
+              ? parseInt(SINGLE_DIGIT_WORDS[t1], 10)
+              : undefined))
+        : undefined;
+      if (ones !== undefined) {
+        streamParts.push(String(tens + ones));
+        i += 1;
+        continue;
+      }
+      streamParts.push(String(tens));
+      continue;
+    }
+
+    if (t0 in ENGLISH_TEENS) {
+      streamParts.push(String(ENGLISH_TEENS[t0]));
+      continue;
+    }
+
+    if (t0 in INDIC_TWO_DIGIT_WORDS) {
+      streamParts.push(INDIC_TWO_DIGIT_WORDS[t0]);
+      continue;
+    }
+
+    if (t0 in SINGLE_DIGIT_WORDS) {
+      streamParts.push(SINGLE_DIGIT_WORDS[t0]);
     }
   }
 
-  // 5. Adjacent spoken single digits ("two two", "do do", "चार दो", "চার দুই", "2 two")
-  const digitStream: string[] = [];
-  for (const token of tokens) {
-    if (/^\d$/.test(token)) {
-      digitStream.push(token);
-    } else if (token in SINGLE_DIGIT_WORDS) {
-      digitStream.push(SINGLE_DIGIT_WORDS[token]);
-    }
-  }
-  if (digitStream.join('').includes(expectedPin)) {
+  const unifiedDigits = streamParts.join('');
+  if (unifiedDigits.includes(expectedPin)) {
     return true;
   }
 

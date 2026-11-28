@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Delete,
   Globe,
   Loader2,
   Lock,
@@ -10,6 +11,7 @@ import {
   Phone,
   PhoneOff,
   Play,
+  RotateCcw,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -24,6 +26,7 @@ import { useStore } from '../context/StoreContext';
 import {
   ASSISTANT_VOICE_PROFILES,
   CUSTOMER_PROFILES,
+  PRODUCTS,
 } from '../data/seed';
 import {
   getAntiCancelStrings,
@@ -34,6 +37,7 @@ import {
   getVoiceWrongPinRetryLine,
 } from '../i18n/translations';
 import type {
+  AppLanguage,
   AssistantVoiceName,
   PaymentMethod,
   VoiceCallState,
@@ -55,6 +59,7 @@ import {
   isCancelIntentPhrase,
   isCheckoutIntentPhrase,
   isRemoveItemIntentPhrase,
+  isSimpleAffirmativePhrase,
   parseHinglishCartLocal,
 } from '../utils/hinglishParser';
 import { AssistantAvatar } from './AssistantAvatar';
@@ -72,9 +77,42 @@ interface LiveVoiceAssistantProps {
 
 type ConnectionPhase = 'idle' | 'connecting' | 'connected' | 'error';
 
+const DEMO_VOICE_PIN = '1234';
+
 function generateVoicePin(): string {
-  // Random 2-digit PIN between 12 and 98 (avoiding 00/10/11 speech ambiguities)
-  return String(Math.floor(12 + Math.random() * 87));
+  // Smooth 4-digit Voice PIN for instant hands-free voice demos & keypad confirmation
+  return DEMO_VOICE_PIN;
+}
+
+function buildSpokenItemizedBill(
+  lines: Array<{ product: { name: string }; quantity: number; lineTotal: number }>,
+  language: AppLanguage,
+): string {
+  if (!lines.length) return '';
+  const unit =
+    language === 'en-IN'
+      ? 'rupees'
+      : language === 'hi-IN'
+        ? 'रुपये'
+        : language === 'bn-IN'
+          ? 'টাকা'
+          : language === 'mr-IN'
+            ? 'रुपये'
+            : 'rupaye';
+  const joiner =
+    language === 'en-IN'
+      ? ', and '
+      : language === 'hi-IN'
+        ? ', और '
+        : language === 'bn-IN'
+          ? ', এবং '
+          : language === 'mr-IN'
+            ? ', आणि '
+            : ', aur ';
+
+  const formatted = lines.map((l) => `${l.quantity} ${l.product.name} ${l.lineTotal} ${unit}`);
+  if (formatted.length === 1) return formatted[0];
+  return `${formatted.slice(0, -1).join(', ')}${joiner}${formatted[formatted.length - 1]}`;
 }
 
 /**
@@ -133,6 +171,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   // Strict 2-Step Verification State Machine
   const [callState, setCallState] = useState<VoiceCallState>('TAKING_ORDER');
   const [verificationPin, setVerificationPin] = useState<string | null>(null);
+  const [enteredPin, setEnteredPin] = useState<string>('');
+  const [pinErrorHint, setPinErrorHint] = useState<string | null>(null);
   const [wrongPinAttempts, setWrongPinAttempts] = useState<number>(0);
   const [voicePaymentMethod, setVoicePaymentMethod] = useState<PaymentMethod>(() =>
     canUseKhata ? 'KHATA' : 'COD',
@@ -146,6 +186,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
   const [phase, setPhase] = useState<ConnectionPhase>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [aiDiagnosticError, setAiDiagnosticError] = useState<string | null>(null);
   const [muted, setMuted] = useState(false);
   const [isModelSpeaking, setIsModelSpeaking] = useState(false);
   const [isBrowserListening, setIsBrowserListening] = useState(false);
@@ -154,7 +195,9 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const [isPreviewingVoice, setIsPreviewingVoice] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [transcripts, setTranscripts] = useState<LiveTranscriptEntry[]>([]);
+  const transcriptsRef = useRef<LiveTranscriptEntry[]>([]);
   const [quickText, setQuickText] = useState('');
+  const redirectTimerRef = useRef<number | null>(null);
 
   // Lifecycle & non-blocking teardown refs (never rely on stale state inside callbacks)
   const isCallActiveRef = useRef<boolean>(false);
@@ -193,6 +236,9 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const languageRef = useRef(language);
   const speechLangRef = useRef(speechLang);
   const personaRef = useRef(activeVoiceProfile);
+  const routedCartLinesRef = useRef(routedCartLines);
+  const lastBillReadbackRef = useRef<string>('');
+  const pinResetTimerRef = useRef<number | null>(null);
   const cartCountRef = useRef(cartItemCount);
   const cartSubtotalRef = useRef(cartSubtotal);
   const shopGroupsCountRef = useRef(shopRoutingGroups.length);
@@ -208,9 +254,11 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   const onCloseRef = useRef(onClose);
 
   mutedRef.current = muted;
+  transcriptsRef.current = transcripts;
   languageRef.current = language;
   speechLangRef.current = speechLang;
   personaRef.current = activeVoiceProfile;
+  routedCartLinesRef.current = routedCartLines;
   cartCountRef.current = cartItemCount;
   cartSubtotalRef.current = cartSubtotal;
   shopGroupsCountRef.current = shopRoutingGroups.length;
@@ -460,6 +508,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       // Immediately update UI state FIRST so UI responds in 0ms
       setCallState('TAKING_ORDER');
       setVerificationPin(null);
+      setEnteredPin('');
+      setPinErrorHint(null);
       setWrongPinAttempts(0);
       setPhase('idle');
       setIsBrowserListening(false);
@@ -468,6 +518,15 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       setIsPlacingOrder(false);
       setMicLevel(0);
       setMuted(false);
+      setAiDiagnosticError(null);
+      if (pinResetTimerRef.current !== null) {
+        window.clearTimeout(pinResetTimerRef.current);
+        pinResetTimerRef.current = null;
+      }
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
 
       if (closeModal) {
         onCloseRef.current();
@@ -490,8 +549,11 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       wrongPinAttemptsRef.current = 0;
       setCallState('TAKING_ORDER');
       setVerificationPin(null);
+      setEnteredPin('');
+      setPinErrorHint(null);
       setWrongPinAttempts(0);
       setErrorMsg(null);
+      setAiDiagnosticError(null);
       setIsPlacingOrder(false);
     } else {
       cleanupCallResources();
@@ -500,15 +562,26 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       wrongPinAttemptsRef.current = 0;
       setCallState('TAKING_ORDER');
       setVerificationPin(null);
+      setEnteredPin('');
+      setPinErrorHint(null);
       setWrongPinAttempts(0);
       setPhase('idle');
       setIsBrowserListening(false);
       setIsModelSpeaking(false);
       setIsThinking(false);
       setIsPlacingOrder(false);
+      setAiDiagnosticError(null);
       setMicLevel(0);
     }
     return () => {
+      if (pinResetTimerRef.current !== null) {
+        window.clearTimeout(pinResetTimerRef.current);
+        pinResetTimerRef.current = null;
+      }
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+        redirectTimerRef.current = null;
+      }
       cleanupCallResources();
     };
   }, [open, cleanupCallResources]);
@@ -519,16 +592,18 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       if (!clean) return;
       setTranscripts((prev) => {
         const last = prev[prev.length - 1];
-        if (mergeWithLast && last && last.speaker === speaker) {
-          return [
-            ...prev.slice(0, -1),
-            {
-              ...last,
-              text: `${last.text} ${clean}`.replace(/\s+/g, ' ').trim(),
-            },
-          ];
-        }
-        return [...prev, { id: Date.now() + Math.random(), speaker, text: clean }];
+        const next =
+          mergeWithLast && last && last.speaker === speaker
+            ? [
+                ...prev.slice(0, -1),
+                {
+                  ...last,
+                  text: `${last.text} ${clean}`.replace(/\s+/g, ' ').trim(),
+                },
+              ]
+            : [...prev, { id: Date.now() + Math.random(), speaker, text: clean }];
+        transcriptsRef.current = next;
+        return next;
       });
     },
     [],
@@ -598,15 +673,14 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
           !mutedRef.current &&
           callStageRef.current === 'TAKING_ORDER'
         ) {
-          // 320ms mobile acoustic echo-settle delay after audio `onended` before reopening mic
+          // Strictly resume listening only inside utterance.onend with a 350ms delay to eliminate mobile echo loops
           handsFreeRestartTimerRef.current = window.setTimeout(() => {
             startHandsFreeOrderListenerRef.current();
-          }, 320);
+          }, 350);
         }
       };
 
-      // Generous ceiling so Gemini TTS fetch + full playback never gets cut off early
-      const fallbackMs = Math.min(18000, Math.max(9500, line.length * 130));
+      const fallbackMs = Math.min(34000, Math.max(12000, line.length * 165));
       handsFreeSpeakFallbackRef.current = window.setTimeout(
         () => resumeIfHandsFree(true),
         fallbackMs,
@@ -629,14 +703,16 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       wrongPinAttemptsRef.current = 0;
       setCallState('TAKING_ORDER');
       setVerificationPin(null);
+      setEnteredPin('');
+      setPinErrorHint(null);
       setWrongPinAttempts(0);
 
       const line = customSpokenLine ?? getVoiceCancelledBackToOrderLine(languageRef.current);
       appendTranscript('assistant', line);
       if (handsFreeCallRef.current) {
-        speakLineWithHandsFreeResume(line, true);
+        speakLineWithHandsFreeResume(line, false);
       } else {
-        speakAssistantLine(line, true);
+        speakAssistantLine(line, false);
       }
     },
     [appendTranscript, speakAssistantLine, speakLineWithHandsFreeResume, stopBrowserRecognitionOnly],
@@ -690,15 +766,24 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
       setCallState('AWAITING_VERIFICATION');
       setVerificationPin(pin);
+      setEnteredPin('');
+      setPinErrorHint(null);
       setWrongPinAttempts(0);
       setErrorMsg(null);
+
+      // Build complete spoken itemized bill from the live routed cart so the assistant repeats every item & price aloud
+      const liveLines = routedCartLinesRef.current.filter((l) => Boolean(l.assignedStore));
+      const billLines = liveLines.length > 0 ? liveLines : routedCartLinesRef.current;
+      const itemizedBillSummary = buildSpokenItemizedBill(billLines, languageRef.current);
 
       const readbackLine = getVoiceVerificationReadback(
         languageRef.current,
         effectiveCount,
         effectiveSubtotal,
         pin,
+        itemizedBillSummary,
       );
+      lastBillReadbackRef.current = readbackLine;
       appendTranscript('assistant', readbackLine);
 
       let startedListening = false;
@@ -721,17 +806,17 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
           suppressWsMicRef.current = false;
           return;
         }
-        // 320ms mobile acoustic echo-settle delay after audio `onended`, then open SpeechRecognition
+        // Resume listening 350ms after audio finishes so mobile speaker audio never feeds back into the mic
         pinRestartTimerRef.current = window.setTimeout(() => {
+          if (mutedRef.current || isEndingCallRef.current || callStageRef.current !== 'AWAITING_PIN') {
+            return;
+          }
           const startedLocalRec = startHandsFreePinListenerRef.current();
-          // Keep WS mic suppressed while browser SpeechRecognition is active (avoids double-trigger);
-          // if SpeechRecognition is unavailable/blocked, seamlessly fall back to WS inputTranscript
           suppressWsMicRef.current = startedLocalRec;
-        }, 320);
+        }, 350);
       };
 
-      // Generous fallback timer so Gemini TTS fetch + full PIN readback never gets cut off early
-      const fallbackMs = Math.min(18000, Math.max(10000, readbackLine.length * 130));
+      const fallbackMs = Math.min(38000, Math.max(13000, readbackLine.length * 165));
       pinListenFallbackTimerRef.current = window.setTimeout(
         () => beginListeningForPin(true),
         fallbackMs,
@@ -851,8 +936,20 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       }
     };
 
-    // Safety fallback so endCall() always triggers cleanly after Gemini TTS finishes or times out
-    speechTimeoutRef.current = window.setTimeout(finishAndOpenTracker, 7500);
+    // Safety fallback so endCall() + Live Delivery Tracking redirect always trigger cleanly
+    speechTimeoutRef.current = window.setTimeout(finishAndOpenTracker, 10500);
+
+    const scheduleSmoothRedirect = () => {
+      if (finalized) return;
+      if (redirectTimerRef.current !== null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+      // Show "Step 3: Verified & Locked" confirmation cleanly for 1.5s before opening Live Delivery Tracking
+      redirectTimerRef.current = window.setTimeout(() => {
+        redirectTimerRef.current = null;
+        finishAndOpenTracker();
+      }, 1500);
+    };
 
     void playHumanSpeech(confirmSentence, {
       voiceName: personaRef.current.voiceName,
@@ -860,7 +957,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       lang: speechLangRef.current,
       appLanguage: languageRef.current,
       preferPreviewTts: true,
-      onComplete: finishAndOpenTracker,
+      onComplete: scheduleSmoothRedirect,
     });
   }, [
     appendTranscript,
@@ -873,6 +970,110 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     stopAllPlayback,
     stopLiveInputHardware,
   ]);
+
+  /**
+   * Interactive 4-Digit Confirmation PIN Keypad handler:
+   * Customer presses the 4-digit Voice PIN shown on screen (e.g., 1234) -> auto-verifies & places order immediately!
+   */
+  const handlePinDigitPress = useCallback(
+    (digit: string) => {
+      if (
+        isPlacingOrder ||
+        isOrderConfirmedRef.current ||
+        isEndingCallRef.current ||
+        callStageRef.current !== 'AWAITING_PIN'
+      ) {
+        return;
+      }
+      const expectedPin = activePinRef.current;
+      if (!expectedPin) return;
+      const targetLen = expectedPin.length;
+
+      unlockSpeechAudio();
+      if (pinResetTimerRef.current !== null) {
+        window.clearTimeout(pinResetTimerRef.current);
+        pinResetTimerRef.current = null;
+      }
+      setPinErrorHint(null);
+
+      setEnteredPin((prev) => {
+        if (prev.length >= targetLen) return prev;
+        const nextPin = `${prev}${digit}`;
+
+        if (nextPin.length === targetLen) {
+          if (nextPin === expectedPin) {
+            appendTranscript('user', `PIN ${nextPin} entered`);
+            window.setTimeout(() => {
+              triggerVerifiedOrderPlacement();
+            }, 90);
+          } else {
+            setPinErrorHint(
+              languageRef.current === 'hi-Latn'
+                ? `PIN ${nextPin} galat hai — Voice PIN ${expectedPin} dabayein ya bolein`
+                : `PIN ${nextPin} did not match — please enter or say ${expectedPin}`,
+            );
+            pinResetTimerRef.current = window.setTimeout(() => {
+              setEnteredPin('');
+              pinResetTimerRef.current = null;
+            }, 520);
+          }
+        }
+        return nextPin;
+      });
+    },
+    [appendTranscript, isPlacingOrder, triggerVerifiedOrderPlacement],
+  );
+
+  const handlePinBackspace = useCallback(() => {
+    setPinErrorHint(null);
+    setEnteredPin((prev) => prev.slice(0, -1));
+  }, []);
+
+  const handlePinClear = useCallback(() => {
+    setPinErrorHint(null);
+    setEnteredPin('');
+  }, []);
+
+  const handleRepeatBillAloud = useCallback(() => {
+    if (callStageRef.current !== 'AWAITING_PIN' || !activePinRef.current) return;
+    unlockSpeechAudio();
+    const liveLines = routedCartLinesRef.current.filter((l) => Boolean(l.assignedStore));
+    const billLines = liveLines.length > 0 ? liveLines : routedCartLinesRef.current;
+    const itemizedBillSummary = buildSpokenItemizedBill(billLines, languageRef.current);
+    const readbackLine =
+      lastBillReadbackRef.current ||
+      getVoiceVerificationReadback(
+        languageRef.current,
+        cartCountRef.current,
+        cartSubtotalRef.current,
+        activePinRef.current,
+        itemizedBillSummary,
+      );
+    speakAssistantLine(readbackLine, false);
+  }, [speakAssistantLine]);
+
+  // Allow desktop/hardware keyboard digits (0-9, Backspace) to press the confirmation PIN directly
+  useEffect(() => {
+    if (!open || callState !== 'AWAITING_VERIFICATION' || !verificationPin) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        handlePinDigitPress(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        handlePinBackspace();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, callState, verificationPin, handlePinDigitPress, handlePinBackspace]);
 
   /**
    * Step B: Local spoken/typed PIN verification while in AWAITING_PIN.
@@ -1177,6 +1378,12 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
       // Pause active browser recognition while processing & speaking so the mic never hears itself
       stopBrowserRecognitionOnly();
+
+      // Snapshot full conversation history BEFORE appending the new user turn
+      const priorHistory = transcriptsRef.current.map((entry) => ({
+        speaker: entry.speaker,
+        text: entry.text,
+      }));
       appendTranscript('user', text);
 
       // STATE 2: AWAITING_PIN — intercept strictly BEFORE Gemini
@@ -1199,27 +1406,61 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         }
       }
 
-      // STRICT checkout intent check — casual words like "okay", "haan", "theek hai" return FALSE
-      const wantsCheckout = role === 'customer' && isCheckoutIntentPhrase(text);
+      // Check if the assistant's previous message explicitly asked the user to confirm/place the order
+      const lastAssistantMsg = [...priorHistory]
+        .reverse()
+        .find((entry) => entry.speaker === 'assistant');
+      const lastAssistantAskedConfirm = Boolean(
+        lastAssistantMsg &&
+          /(?:confirm|place\s+order|order\s+confirm|order\s+place|kar\s+doon|karein|boliye|कन्फर्म|ऑर्डर|কনফার্ম|अर्डर|bill)/i.test(
+            lastAssistantMsg.text,
+          ),
+      );
+
       const pendingAddedCount =
         !isRemoveIntent ? localItems.reduce((acc, i) => acc + i.quantity, 0) : 0;
+      const pendingAddedSubtotal = !isRemoveIntent
+        ? localItems.reduce((sum, item) => {
+            const prod = PRODUCTS.find((p) => p.id === item.productId);
+            return sum + (prod ? prod.price * item.quantity : 0);
+          }, 0)
+        : 0;
+      const projectedCartCount = Math.max(0, cartCountRef.current + pendingAddedCount);
+      const projectedCartSubtotal = Math.max(0, cartSubtotalRef.current + pendingAddedSubtotal);
 
-      if (wantsCheckout && (cartCountRef.current > 0 || pendingAddedCount > 0)) {
-        // Wait 140ms so React cart/subtotal state flushes before reading back total & PIN
+      // Build up-to-date projected cart summary so Gemini knows the exact new total price immediately
+      const addedTextChunks =
+        !isRemoveIntent && localItems.length > 0
+          ? localItems
+              .map((item) => {
+                const prod = PRODUCTS.find((p) => p.id === item.productId);
+                return prod
+                  ? `${item.quantity}x ${prod.name} (₹${prod.price * item.quantity})`
+                  : '';
+              })
+              .filter(Boolean)
+          : [];
+      const projectedCartSummary =
+        addedTextChunks.length > 0
+          ? `${cartCountRef.current > 0 ? `${cartSummaryText.split(' | ')[0]}, ` : ''}${addedTextChunks.join(', ')} | Total ₹${projectedCartSubtotal}`
+          : cartSummaryText;
+
+      // Transition Step 1 -> Step 2 (4-Digit Voice PIN) when user explicitly asks to place/confirm order,
+      // OR says affirmative ("haan", "yes", "haan ji") right after the assistant asked to confirm the cart
+      const wantsCheckout =
+        role === 'customer' &&
+        (isCheckoutIntentPhrase(text) ||
+          (lastAssistantAskedConfirm &&
+            localItems.length === 0 &&
+            cartCountRef.current > 0 &&
+            isSimpleAffirmativePhrase(text)));
+
+      if (wantsCheckout && projectedCartCount > 0) {
+        // Wait 140ms so React cart/subtotal state flushes before reading back full bill & 4-digit PIN
         window.setTimeout(() => {
-          enterVerificationState();
+          enterVerificationState(projectedCartCount, projectedCartSubtotal);
         }, 140);
         return;
-      }
-
-      // If Gemini Live WebSocket is active, forward directly over WS
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        try {
-          wsRef.current.send(JSON.stringify({ text }));
-          return;
-        } catch {
-          // Fall through to structured assistant-turn endpoint
-        }
       }
 
       setIsThinking(true);
@@ -1230,25 +1471,59 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
             role,
             personaName: activeVoiceProfile.personaName,
             language: languageRef.current,
-            cartSummary: cartSummaryText,
-            cartCount: cartCountRef.current + pendingAddedCount,
+            cartSummary: projectedCartSummary,
+            cartCount: projectedCartCount,
+            cartTotal: projectedCartSubtotal,
+            lastAssistantAskedConfirm,
+            history: priorHistory,
           },
           settings.aiMode,
         );
 
         if (isEndingCallRef.current || isOrderConfirmedRef.current) return;
 
-        // Avoid double-adding if localItems already updated cart
-        if (role === 'customer' && localItems.length === 0 && turn.items.length > 0 && !isRemoveIntent) {
+        if (turn.diagnosticError) {
+          setAiDiagnosticError(turn.diagnosticError);
+        } else {
+          setAiDiagnosticError(null);
+        }
+
+        // Apply Gemini cart removals if not already removed locally
+        if (
+          role === 'customer' &&
+          Array.isArray(turn.removeItems) &&
+          turn.removeItems.length > 0 &&
+          !(localItems.length > 0 && isRemoveIntent)
+        ) {
+          for (const item of turn.removeItems) {
+            updateCartQty(item.productId, -item.quantity);
+          }
+        }
+
+        // Apply Gemini cart additions (avoiding double-adding if localItems already updated cart)
+        if (
+          role === 'customer' &&
+          localItems.length === 0 &&
+          turn.items.length > 0 &&
+          !isRemoveIntent
+        ) {
           addMultipleToCart(turn.items);
         }
 
-        const totalCartAfterTurn =
-          cartCountRef.current +
-          pendingAddedCount +
-          (localItems.length === 0 && !isRemoveIntent
+        const geminiAddedCount =
+          localItems.length === 0 && !isRemoveIntent
             ? turn.items.reduce((acc, i) => acc + i.quantity, 0)
-            : 0);
+            : 0;
+        const geminiAddedSubtotal =
+          localItems.length === 0 && !isRemoveIntent
+            ? turn.items.reduce((sum, item) => {
+                const prod = PRODUCTS.find((p) => p.id === item.productId);
+                return sum + (prod ? prod.price * item.quantity : 0);
+              }, 0)
+            : 0;
+
+        const totalCartAfterTurn = projectedCartCount + geminiAddedCount;
+        const totalSubtotalAfterTurn = projectedCartSubtotal + geminiAddedSubtotal;
 
         // HARD SAFETY GUARD: If user expressed checkout OR Gemini flagged confirmation/prematurely said order placed,
         // ALWAYS enter Step 2 (AWAITING_PIN) — NEVER claim order is placed in TAKING_ORDER!
@@ -1263,8 +1538,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
           (isCheckoutIntentPhrase(text) || turn.isOrderConfirmation || replyClaimsPlaced)
         ) {
           window.setTimeout(() => {
-            enterVerificationState();
-          }, 80);
+            enterVerificationState(totalCartAfterTurn, totalSubtotalAfterTurn);
+          }, 120);
           return;
         }
 
@@ -1570,13 +1845,15 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
   const startLiveConversation = async () => {
     if (phase === 'connecting' || phase === 'connected') return;
-    // Unmute by default on call start & unlock speechSynthesis synchronously inside user click
+    // Unmute by default on call start & resume speechSynthesis cleanly inside user click
     mutedRef.current = false;
     setMuted(false);
     stopHumanSpeech();
     unlockSpeechAudio();
     setErrorMsg(null);
+    setAiDiagnosticError(null);
     setPhase('connecting');
+    transcriptsRef.current = [];
     setTranscripts([]);
     isEndingCallRef.current = false;
     isOrderConfirmedRef.current = false;
@@ -1594,18 +1871,13 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     liveOutputBufferRef.current = '';
     liveTurnAddedQtyRef.current = {};
 
-    // Instant zero-error fallback when backend /api/live is unavailable (e.g. static Vercel SPA)
-    // or when getUserMedia is restricted on mobile browsers.
-    const isStaticVercelHost =
-      typeof window !== 'undefined' &&
-      (window.location.hostname.endsWith('.vercel.app') ||
-        (serverStatusCheckedRef.current && !serverLiveAvailableRef.current));
+    // Unified hands-free call mode powered by server-side Gemini routes (/api/ai/assistant-turn + /api/ai/tts)
+    // Works consistently across Mac, Windows, Android, and iPhone without browser AudioWorklet restrictions.
+    startHandsFreeFallbackCall();
+    return;
 
-    if (
-      isStaticVercelHost ||
-      typeof navigator === 'undefined' ||
-      !navigator.mediaDevices?.getUserMedia
-    ) {
+    // Legacy WS fallback retained below for type safety only (unreachable)
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       startHandsFreeFallbackCall();
       return;
     }
@@ -2058,37 +2330,31 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
 
         {/* STATE 2: FINAL ORDER CONFIRMATION CARD (AWAITING_VERIFICATION) */}
         {role === 'customer' && callState === 'AWAITING_VERIFICATION' && verificationPin && (
-          <div className="p-4 bg-amber-50/80 border-b border-amber-200 space-y-3 overflow-y-auto max-h-[46vh]">
+          <div className="p-4 bg-amber-50/85 border-b border-amber-200 space-y-3 overflow-y-auto max-h-[58vh]">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <ShieldCheck className="w-4 h-4 text-[#0F766E] shrink-0" />
-                <h3 className="font-display font-bold text-sm text-slate-900">
+                <h3 className="font-display font-bold text-sm text-slate-900 truncate">
                   {antiCancel.finalCardTitle}
                 </h3>
               </div>
-              <span className="font-mono text-[11px] font-bold text-amber-900 bg-amber-200/70 px-2 py-0.5 rounded">
-                PIN: {verificationPin}
-              </span>
-            </div>
-
-            {/* Highlighted 2-Digit Voice PIN Banner */}
-            <div className="rounded-xl bg-slate-900 text-white px-4 py-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-[11px] font-semibold text-amber-300">
-                  {antiCancel.sayPinHintPrefix} {verificationPin}&quot;
-                </div>
-                <div className="text-[11px] text-slate-300 mt-0.5">
-                  {wrongPinAttempts > 0
-                    ? `Attempt ${wrongPinAttempts}/2 failed — say "${verificationPin}" clearly or tap Verify below`
-                    : `${activeVoiceProfile.personaName} is waiting for your Voice PIN`}
-                </div>
-              </div>
-              <div className="px-3.5 py-1.5 rounded-lg bg-[#F59E0B] text-slate-950 font-mono font-black text-2xl tracking-widest tabular-nums shrink-0">
-                {verificationPin}
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleRepeatBillAloud}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 text-[11px] font-bold transition-colors cursor-pointer"
+                  title="Repeat full itemized bill aloud"
+                >
+                  <RotateCcw className="w-3 h-3 text-[#0F766E]" />
+                  <span>Repeat Bill</span>
+                </button>
+                <span className="font-mono text-[11px] font-bold text-amber-950 bg-amber-200/90 border border-amber-300 px-2 py-1 rounded-lg">
+                  Voice PIN: {verificationPin}
+                </span>
               </div>
             </div>
 
-            {/* Exact Itemized List & Routed Kirana Stores */}
+            {/* Exact Itemized Bill & Routed Kirana Stores */}
             <div className="rounded-xl bg-white border border-amber-200/80 p-3 space-y-2 text-xs">
               <div className="space-y-1 max-h-24 overflow-y-auto">
                 {routedCartLines
@@ -2164,27 +2430,122 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
               </div>
             </div>
 
-            {/* Explicit Verify & Lock Button + Edit Items Cancel */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={isPlacingOrder}
-                onClick={() => triggerVerifiedOrderPlacement()}
-                className="flex-1 h-10 px-3.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-              >
-                <ShieldCheck className="w-4 h-4 text-[#F59E0B]" />
-                <span>
-                  {antiCancel.verifyLockBtnPrefix} {verificationPin})
-                </span>
-              </button>
+            {/* Interactive 4-Digit Confirmation Voice PIN Pad (Speak or Tap PIN to Place Order Automatically) */}
+            <div className="rounded-xl bg-slate-900 text-white p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-amber-300">
+                    {language === 'hi-Latn'
+                      ? `Order place karne ke liye 4-digit Voice PIN ${verificationPin} bolein ya dabayein`
+                      : `Speak or tap your 4-digit Voice PIN "${verificationPin}" to place order`}
+                  </div>
+                  <div className="text-[11px] text-slate-300 mt-0.5">
+                    {pinErrorHint
+                      ? pinErrorHint
+                      : wrongPinAttempts > 0
+                        ? `Attempt ${wrongPinAttempts}/2 failed — say or tap "${verificationPin}"`
+                        : `${activeVoiceProfile.personaName} is listening — say "1 2 3 4" / "ek do teen char"`}
+                  </div>
+                </div>
+                <div className="px-2.5 py-1 rounded-lg bg-[#F59E0B] text-slate-950 font-mono font-black text-base tracking-widest tabular-nums shrink-0">
+                  {verificationPin}
+                </div>
+              </div>
+
+              {/* 4-Box Live PIN Entry Display */}
+              <div className="flex items-center justify-center gap-2.5 py-0.5">
+                {Array.from({ length: verificationPin.length }).map((_, idx) => {
+                  const digit = enteredPin[idx] ?? '';
+                  const isMismatch = Boolean(pinErrorHint);
+                  const isExactMatch =
+                    enteredPin.length === verificationPin.length && enteredPin === verificationPin;
+                  return (
+                    <div
+                      key={idx}
+                      className={`w-11 h-10 rounded-xl border-2 flex items-center justify-center font-mono font-black text-lg tabular-nums transition-all ${
+                        isExactMatch
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                          : isMismatch
+                            ? 'bg-rose-500/20 border-rose-400 text-rose-300'
+                            : digit
+                              ? 'bg-teal-500/20 border-teal-400 text-white'
+                              : 'bg-slate-800/90 border-slate-700 text-slate-500'
+                      }`}
+                    >
+                      {digit || '•'}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Compact Tactile Numeric PIN Keypad */}
+              <div className="grid grid-cols-3 gap-1.5">
+                {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
+                  <button
+                    key={digit}
+                    type="button"
+                    disabled={isPlacingOrder}
+                    onClick={() => handlePinDigitPress(digit)}
+                    className="h-9 rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-[#0F766E] border border-slate-700 text-white font-mono font-bold text-sm transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {digit}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  disabled={isPlacingOrder}
+                  onClick={handlePinClear}
+                  className="h-9 rounded-lg bg-slate-800/70 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-bold transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  disabled={isPlacingOrder}
+                  onClick={() => handlePinDigitPress('0')}
+                  className="h-9 rounded-lg bg-slate-800 hover:bg-slate-700 active:bg-[#0F766E] border border-slate-700 text-white font-mono font-bold text-sm transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  0
+                </button>
+                <button
+                  type="button"
+                  disabled={isPlacingOrder}
+                  onClick={handlePinBackspace}
+                  aria-label="Backspace PIN digit"
+                  className="h-9 rounded-lg bg-slate-800/70 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  <Delete className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Edit Items Cancel Action */}
+            <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
                 disabled={isPlacingOrder}
                 onClick={() => cancelVerificationBackToOrder()}
-                className="h-10 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
+                className="w-full h-9 px-3.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors cursor-pointer"
               >
                 {antiCancel.cancelEditBtn}
               </button>
+            </div>
+          </div>
+        )}
+
+        {/* STATE 3: VERIFIED & LOCKED BANNER (Smooth 1.5s handoff to Live Delivery Tracking) */}
+        {role === 'customer' && callState === 'CONFIRMED_LOCKED' && (
+          <div className="px-4 py-3 bg-emerald-50 border-b border-emerald-200 flex items-center gap-3 text-xs text-emerald-950">
+            <div className="w-8 h-8 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-bold text-emerald-900">
+                {antiCancel.stateConfirmedLocked} · Voice PIN Verified!
+              </div>
+              <p className="text-[11px] text-emerald-800 truncate">
+                Order placed — opening Live Delivery Tracking &amp; Rider Chat...
+              </p>
             </div>
           </div>
         )}
@@ -2308,6 +2669,15 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
             <div className="w-full rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-800 flex items-start gap-2 text-left">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
               <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {aiDiagnosticError && !isHighCancelRisk && (
+            <div className="w-full rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-[11px] text-amber-900 flex items-start gap-2 text-left">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-amber-600" />
+              <span className="truncate">
+                AI Engine Diagnostic: {aiDiagnosticError}
+              </span>
             </div>
           )}
 
