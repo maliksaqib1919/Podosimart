@@ -48,6 +48,7 @@ import {
   isSupabaseConfigured,
   mapLanguageToSupabaseLabel,
   mapSupabaseStatusToStep,
+  supabaseConfigIssue,
   supabaseRowToLocalOrder,
   type SupabaseOrderRow,
 } from '../utils/supabaseClient';
@@ -937,6 +938,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       });
 
       // Persist real order row into Supabase cloud database (`orders` table) & save active order_id in localStorage
+      clearActiveSupabaseOrderId();
       if (isSupabaseConfigured) {
         const cloudItems = splits.flatMap((s) =>
           s.items.map((item) => ({
@@ -957,8 +959,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           total_amount: newOrder.totalAmount,
           language: mapLanguageToSupabaseLabel(language),
           dukandar_message: initialNotice.message,
-        }).then((inserted) => {
-          if (!inserted) return;
+        }).then(({ row: inserted, error }) => {
+          if (error || !inserted) {
+            console.error('[PadosiMart] Supabase cloud order sync error:', error);
+            showToast(
+              'Cloud Sync Warning',
+              error || 'Order saved locally, but Supabase sync failed.',
+              'amber',
+            );
+            return;
+          }
           setOrders((prev) => {
             const next = prev.map((o) =>
               o.id === newOrder.id
@@ -973,6 +983,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
             return next;
           });
         });
+      } else if (supabaseConfigIssue) {
+        const issueMessage = supabaseConfigIssue;
+        console.error('[PadosiMart Supabase] Config issue:', issueMessage);
+        window.setTimeout(() => {
+          showToast('Supabase Sync Not Active', issueMessage, 'amber');
+        }, 1200);
       }
 
       // Broadcast immediate in-window event so Merchant Dashboard / listeners react without delay
@@ -1060,6 +1076,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       settings.soundEffectsEnabled,
       settings.assistantVoice,
       language,
+      showToast,
     ],
   );
 

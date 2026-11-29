@@ -58,6 +58,7 @@ import {
 import { buildOrderDukandarNotification } from '../utils/dukandarNotifications';
 import {
   doesTranscriptMatchPin,
+  isAssistantAlternativeOfferMessage,
   isCancelIntentPhrase,
   isCheckoutIntentPhrase,
   isRemoveItemIntentPhrase,
@@ -131,6 +132,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
     setFocusedOrderId,
     setTrackingOrderId,
     subscribedStores,
+    inventory,
     settings,
     serverAIStatus,
     updateSettings,
@@ -278,6 +280,31 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
   antiCancelRef.current = antiCancel;
   onCloseRef.current = onClose;
   subscribedStoresRef.current = subscribedStores;
+
+  const { inStockProductIds, outOfStockProductIds } = useMemo(() => {
+    const candidateStores =
+      subscribedStores.length === 0
+        ? []
+        : settings.autoSplitRouter
+          ? subscribedStores
+          : [subscribedStores[0]];
+    const inStock = new Set<string>();
+    const outOfStock: string[] = [];
+    for (const prod of PRODUCTS) {
+      const available = candidateStores.some((s) => Boolean(inventory[s.id]?.[prod.id]));
+      if (available) {
+        inStock.add(prod.id);
+      } else {
+        outOfStock.push(prod.id);
+      }
+    }
+    return { inStockProductIds: inStock, outOfStockProductIds: outOfStock };
+  }, [subscribedStores, inventory, settings.autoSplitRouter]);
+
+  const inStockProductIdsRef = useRef<Set<string>>(inStockProductIds);
+  const outOfStockProductIdsRef = useRef<string[]>(outOfStockProductIds);
+  inStockProductIdsRef.current = inStockProductIds;
+  outOfStockProductIdsRef.current = outOfStockProductIds;
 
   const cartSummaryText = useMemo(() => {
     if (routedCartLines.length === 0) return 'Cart is currently empty';
@@ -1456,8 +1483,14 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
       }
 
       // STATE 1: TAKING_ORDER
-      const localItems = parseHinglishCartLocal(text).items;
+      const rawLocalItems = parseHinglishCartLocal(text).items;
       const isRemoveIntent = isRemoveItemIntentPhrase(text);
+      const liveInStock = inStockProductIdsRef.current;
+      // Only auto-add items that are currently IN STOCK across nearby active stores
+      const localItems = isRemoveIntent
+        ? rawLocalItems
+        : rawLocalItems.filter((item) => liveInStock.has(item.productId));
+      const localAddedIds = new Set(isRemoveIntent ? [] : localItems.map((i) => i.productId));
 
       if (role === 'customer' && localItems.length > 0) {
         if (isRemoveIntent) {
@@ -1469,13 +1502,17 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         }
       }
 
-      // Check if the assistant's previous message explicitly asked the user to confirm/place the order
+      // Check if the assistant's previous message explicitly asked to confirm checkout (NOT offering an alternative item!)
       const lastAssistantMsg = [...priorHistory]
         .reverse()
         .find((entry) => entry.speaker === 'assistant');
+      const lastAssistantOfferedAlt = Boolean(
+        lastAssistantMsg && isAssistantAlternativeOfferMessage(lastAssistantMsg.text),
+      );
       const lastAssistantAskedConfirm = Boolean(
         lastAssistantMsg &&
-          /(?:confirm|place\s+order|order\s+confirm|order\s+place|kar\s+doon|karein|boliye|कन्फर्म|ऑर्डर|কনফার্ম|अर्डर|bill)/i.test(
+          !lastAssistantOfferedAlt &&
+          /(?:confirm|place\s+order|order\s+confirm|order\s+place|order\s+confirm\s+kar|confirm\s+kar\s+doon|karein|boliye|कन्फर्म|ऑर्डर|কনফার্ম|अर्डर|bill)/i.test(
             lastAssistantMsg.text,
           ),
       );
@@ -1514,7 +1551,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         role === 'customer' &&
         (isCheckoutIntentPhrase(text) ||
           (lastAssistantAskedConfirm &&
-            localItems.length === 0 &&
+            rawLocalItems.length === 0 &&
             cartCountRef.current > 0 &&
             isSimpleAffirmativePhrase(text)));
 
@@ -1536,6 +1573,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
             cartCount: projectedCartCount,
             cartTotal: projectedCartSubtotal,
             lastAssistantAskedConfirm,
+            inStockProductIds: Array.from(liveInStock),
             history: priorHistory.slice(-6),
           },
           settings.aiMode,
@@ -1555,27 +1593,22 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
           }
         }
 
-        // Apply Gemini cart additions (avoiding double-adding if localItems already updated cart)
-        if (
-          role === 'customer' &&
-          localItems.length === 0 &&
-          turn.items.length > 0 &&
-          !isRemoveIntent
-        ) {
-          addMultipleToCart(turn.items);
+        // Apply Gemini cart additions (strictly IN-STOCK items, avoiding double-adding locally added items)
+        const geminiNewInStockItems =
+          role === 'customer' && !isRemoveIntent
+            ? turn.items.filter(
+                (item) => liveInStock.has(item.productId) && !localAddedIds.has(item.productId),
+              )
+            : [];
+        if (geminiNewInStockItems.length > 0) {
+          addMultipleToCart(geminiNewInStockItems);
         }
 
-        const geminiAddedCount =
-          localItems.length === 0 && !isRemoveIntent
-            ? turn.items.reduce((acc, i) => acc + i.quantity, 0)
-            : 0;
-        const geminiAddedSubtotal =
-          localItems.length === 0 && !isRemoveIntent
-            ? turn.items.reduce((sum, item) => {
-                const prod = PRODUCTS.find((p) => p.id === item.productId);
-                return sum + (prod ? prod.price * item.quantity : 0);
-              }, 0)
-            : 0;
+        const geminiAddedCount = geminiNewInStockItems.reduce((acc, i) => acc + i.quantity, 0);
+        const geminiAddedSubtotal = geminiNewInStockItems.reduce((sum, item) => {
+          const prod = PRODUCTS.find((p) => p.id === item.productId);
+          return sum + (prod ? prod.price * item.quantity : 0);
+        }, 0);
 
         const totalCartAfterTurn = projectedCartCount + geminiAddedCount;
         const totalSubtotalAfterTurn = projectedCartSubtotal + geminiAddedSubtotal;
@@ -2001,7 +2034,8 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
         `&storeName=${encodeURIComponent(defaultStore)}` +
         `&voice=${encodeURIComponent(activeVoiceProfile.voiceName)}` +
         `&personaName=${encodeURIComponent(activeVoiceProfile.personaName)}` +
-        `&lang=${encodeURIComponent(language)}`;
+        `&lang=${encodeURIComponent(language)}` +
+        `&oos=${encodeURIComponent(outOfStockProductIdsRef.current.join(','))}`;
 
       const detachInputGraph = () => {
         try {
@@ -2202,6 +2236,7 @@ export function LiveVoiceAssistant({ open, onClose }: LiveVoiceAssistantProps) {
                   } else {
                     const deltaItems: Array<{ productId: string; quantity: number }> = [];
                     for (const item of parsedFromTurn) {
+                      if (!inStockProductIdsRef.current.has(item.productId)) continue;
                       const prevApplied = liveTurnAddedQtyRef.current[item.productId] ?? 0;
                       const delta = item.quantity - prevApplied;
                       if (delta > 0) {

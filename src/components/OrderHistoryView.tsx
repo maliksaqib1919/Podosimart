@@ -23,6 +23,7 @@ import { useStore } from '../context/StoreContext';
 import { CUSTOMER_PROFILES, HISTORICAL_COMPLETED_ORDERS, PRODUCTS } from '../data/seed';
 import { getOrderHistoryStrings } from '../i18n/translations';
 import type { Order, OrderItemLine, Product } from '../types';
+import { ShareOrderButton } from './ShareOrderButton';
 import { SmartImage } from './SmartImage';
 
 type HistoryFilter = 'all' | 'completed' | 'active' | 'cancelled';
@@ -800,6 +801,9 @@ export function OrderHistoryView() {
                   </button>
 
                   <div className="flex flex-wrap items-center gap-2">
+                    {lifecycle !== 'cancelled' && (
+                      <ShareOrderButton order={order} size="sm" align="right" />
+                    )}
                     {lifecycle === 'completed' && (
                       <>
                         {wasJustReordered ? (

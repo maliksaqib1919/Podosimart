@@ -80,6 +80,7 @@ export interface CatalogSummaryItem {
   name: string;
   category?: string;
   price?: number;
+  inStock?: boolean;
   aliases: string[];
 }
 
@@ -1278,12 +1279,21 @@ export function createApiRouter(): express.Router {
     }
 
     try {
-      const catalogText = catalog
+      const inStockCatalog = catalog.filter((item) => item.inStock !== false);
+      const outOfStockCatalog = catalog.filter((item) => item.inStock === false);
+
+      const catalogText = inStockCatalog
         .map((item) => {
           const synonyms = Array.isArray(item.aliases) ? item.aliases.slice(0, 4).join(',') : '';
-          return `${item.id}|${item.name}|Rs${item.price ?? 0}${synonyms ? `|${synonyms}` : ''}`;
+          const cat = item.category ? `|${item.category}` : '';
+          return `${item.id}|${item.name}|Rs${item.price ?? 0}${cat}${synonyms ? `|${synonyms}` : ''}`;
         })
         .join('\n');
+
+      const outOfStockText =
+        outOfStockCatalog.length > 0
+          ? outOfStockCatalog.map((item) => `${item.name} (${item.id})`).join(', ')
+          : 'None';
 
       const personaToneHint =
         personaName === 'Meera'
@@ -1296,12 +1306,14 @@ export function createApiRouter(): express.Router {
         `You are ${personaName}, an ultra-fast PadosiMart Kirana voice helper (${role} mode, 10-min free 500m delivery). Vibe: ${personaToneHint}`,
         `LANGUAGE: Auto-detect the user's spoken language (Hinglish, Hindi, Bengali, English, Marathi, Tamil) and reply in THAT SAME native language (default ${langInfo.label}).`,
         `Cart (${cartCount} items): ${cartSummary}`,
-        `Catalog (itemId|name|price|aliases):\n${catalogText}`,
+        `IN-STOCK Catalog (itemId|name|price|category|aliases):\n${catalogText}`,
+        `CURRENTLY OUT OF STOCK (DO NOT ADD): ${outOfStockText}`,
         `RULES:`,
-        `1. Reply in EXACTLY 1 short, natural, warm spoken sentence (e.g. "Haan ji, 2 Amul doodh add kar diya, total 56 rupaye — confirm kar doon?"). Plain text only, zero markdown/emojis.`,
+        `1. Reply in 1–2 short, natural, warm spoken sentences. Plain text only, zero markdown/emojis.`,
         `2. NEVER repeat welcome greetings or re-introduce yourself when history has messages.`,
-        `3. Match added groceries into "items" (exact itemId + integer quantity), removed groceries into "removeItems", state updated cart total price, and ask to confirm.`,
-        `4. If user confirms/places order ("haan place karo", "yes confirm", "order kar do", OR "haan"/"yes" right after you asked to confirm) and cartCount > 0, set isOrderConfirmation=true and say you're moving to the 4-digit Voice PIN — NEVER claim order is already placed.`,
+        `3. Match ONLY IN-STOCK groceries into "items" (exact itemId + integer quantity), removed groceries into "removeItems", state updated cart total price, and ask to confirm.`,
+        `4. UNAVAILABLE / OUT-OF-STOCK ITEMS (STRICT): If the shopper asks for ANY item that is in CURRENTLY OUT OF STOCK or NOT in the IN-STOCK Catalog (like paneer, dahi/curd, sugar/chini, coffee, ghee, cold drink, vegetables, chips brands, etc.), NEVER add it to "items" and NEVER pretend you added it. Politely tell them in their language that this item is not available right now (e.g. "Sorry ji, Paneer abhi available nahi hai") AND immediately suggest 1–2 closest real IN-STOCK alternatives from the IN-STOCK Catalog with their ₹ price (e.g. "iske badle Amul Butter ₹58 ya Amul Taaza Milk ₹28 available hai, kya woh add kar doon?"). If the user says yes/haan to your suggested alternative in the next turn, add that suggested IN-STOCK item to "items" instead of confirming checkout.`,
+        `5. If user confirms/places order ("haan place karo", "yes confirm", "order kar do", OR "haan"/"yes" right after you asked to confirm the cart — NOT after suggesting an alternative) and cartCount > 0, set isOrderConfirmation=true and say you're moving to the 4-digit Voice PIN — NEVER claim order is already placed.`,
       ].join('\n');
 
       const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
@@ -1324,7 +1336,7 @@ export function createApiRouter(): express.Router {
           contents,
           config: {
             systemInstruction,
-            maxOutputTokens: 180,
+            maxOutputTokens: 200,
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -1369,20 +1381,21 @@ export function createApiRouter(): express.Router {
         isOrderConfirmation?: boolean;
       };
 
-      const validIds = new Set(catalog.map((c) => c.id));
+      const validInStockIds = new Set(inStockCatalog.map((c) => c.id));
+      const allValidIds = new Set(catalog.map((c) => c.id));
       const cleanItems = (parsed.items ?? [])
         .map((i) => ({
           productId: i.itemId ?? '',
           quantity: Math.min(20, Math.max(1, Math.round(Number(i.quantity) || 1))),
         }))
-        .filter((i) => validIds.has(i.productId));
+        .filter((i) => validInStockIds.has(i.productId));
 
       const cleanRemoveItems = (parsed.removeItems ?? [])
         .map((i) => ({
           productId: i.itemId ?? '',
           quantity: Math.min(20, Math.max(1, Math.round(Number(i.quantity) || 1))),
         }))
-        .filter((i) => validIds.has(i.productId));
+        .filter((i) => allValidIds.has(i.productId));
 
       res.json({
         reply: parsed.reply?.trim() ?? '',

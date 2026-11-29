@@ -1009,6 +1009,30 @@ const LOCAL_SUBSTITUTE_PREFERENCES: Record<string, { candidateIds: string[]; rea
     candidateIds: ['basmati-rice', 'aashirvaad-atta'],
     reason: 'Everyday pantry staple currently stocked nearby',
   },
+  'tata-salt': {
+    candidateIds: ['toor-dal', 'aashirvaad-atta', 'fortune-oil'],
+    reason: 'Essential cooking staple currently stocked nearby',
+  },
+  'fortune-oil': {
+    candidateIds: ['amul-butter', 'aashirvaad-atta', 'toor-dal'],
+    reason: 'Popular kitchen cooking alternative in stock nearby',
+  },
+  'tata-tea': {
+    candidateIds: ['amul-milk', 'parle-g'],
+    reason: 'Morning chai-time essential available nearby',
+  },
+  'parle-g': {
+    candidateIds: ['kurkure-masala', 'harvest-bread', 'maggi-4pack'],
+    reason: 'Popular snack & chai-time alternative stocked nearby',
+  },
+  'surf-excel': {
+    candidateIds: ['tata-salt', 'fortune-oil'],
+    reason: 'Everyday household essential stocked nearby',
+  },
+  'kurkure-masala': {
+    candidateIds: ['parle-g', 'maggi-4pack'],
+    reason: 'Crunchy tea-time snack available in stock nearby',
+  },
 };
 
 export function buildLocalSplitAdvice(
@@ -1292,5 +1316,293 @@ export function buildLocalRestockAdvice(
     engine: 'local',
   };
 }
+
+interface NonCatalogAlternativeEntry {
+  label: string;
+  keywords: string[];
+  candidateIds: string[];
+}
+
+const NON_CATALOG_ALTERNATIVES: NonCatalogAlternativeEntry[] = [
+  {
+    label: 'Paneer',
+    keywords: ['paneer', 'panir', 'cottage cheese', 'पनीर', 'পনির'],
+    candidateIds: ['amul-butter', 'amul-milk', 'farm-eggs'],
+  },
+  {
+    label: 'Dahi (Curd)',
+    keywords: ['dahi', 'curd', 'yogurt', 'yoghurt', 'lassi', 'chaas', 'buttermilk', 'दही', 'দই'],
+    candidateIds: ['amul-milk', 'amul-butter'],
+  },
+  {
+    label: 'Ghee',
+    keywords: ['ghee', 'desi ghee', 'घी', 'तूप', 'ঘি'],
+    candidateIds: ['amul-butter', 'fortune-oil'],
+  },
+  {
+    label: 'Cheese',
+    keywords: ['cheese', 'cheeze', 'cheese slice', 'mozzarella', 'चीज', 'चीज़'],
+    candidateIds: ['amul-butter', 'harvest-bread', 'amul-milk'],
+  },
+  {
+    label: 'Sugar (Chini)',
+    keywords: ['sugar', 'chini', 'cheeni', 'shakkar', 'shakar', 'jaggery', 'gud', 'चीनी', 'शक्कर', 'साखर', 'চিনি'],
+    candidateIds: ['tata-tea', 'parle-g', 'amul-milk'],
+  },
+  {
+    label: 'Coffee',
+    keywords: ['coffee', 'nescafe', 'bru', 'cappuccino', 'कॉफी', 'कफी', 'কফি'],
+    candidateIds: ['tata-tea', 'amul-milk'],
+  },
+  {
+    label: 'Cold Drink',
+    keywords: ['coke', 'coca cola', 'pepsi', 'sprite', 'thums up', 'thumbs up', 'fanta', 'limca', 'cold drink', 'soft drink', 'soda', 'juice', 'real juice', 'tropicana', 'maaza', 'frooti', 'कोल्ड ड्रिंक'],
+    candidateIds: ['amul-milk', 'kurkure-masala', 'parle-g'],
+  },
+  {
+    label: 'Chocolate',
+    keywords: ['chocolate', 'chocolates', 'cadbury', 'kitkat', 'five star', '5 star', 'munch', 'perk', 'चॉकलेट'],
+    candidateIds: ['parle-g', 'kurkure-masala'],
+  },
+  {
+    label: 'Ice Cream',
+    keywords: ['ice cream', 'icecream', 'kulfi', 'आइसक्रीम'],
+    candidateIds: ['amul-milk', 'amul-butter', 'parle-g'],
+  },
+  {
+    label: 'Pasta / Chowmein',
+    keywords: ['pasta', 'macaroni', 'chowmein', 'hakka noodles', 'yippee', 'top ramen', 'wai wai', 'vermicelli', 'sewai', 'पास्ता'],
+    candidateIds: ['maggi-4pack', 'kurkure-masala'],
+  },
+  {
+    label: 'Lays / Namkeen',
+    keywords: ['lays', 'layz', 'bingo', 'doritos', 'pringles', 'bhujia', 'haldiram', 'haldirams', 'mixture', 'bhujiya', 'samosa', 'popcorn', 'भुजिया', 'लेज़'],
+    candidateIds: ['kurkure-masala', 'parle-g', 'maggi-4pack'],
+  },
+  {
+    label: 'Cream Biscuits',
+    keywords: ['oreo', 'good day', 'goodday', 'marie', 'hide and seek', 'bourbon', 'britannia', 'jim jam', 'monaco', 'krackjack', 'rusk', 'toast', 'cookie', 'cookies', 'ओरियो'],
+    candidateIds: ['parle-g', 'harvest-bread', 'kurkure-masala'],
+  },
+  {
+    label: 'Brown Bread / Bun',
+    keywords: ['brown bread', 'multigrain bread', 'bun', 'burger bun', 'pav bun', 'pizza base', 'kulcha'],
+    candidateIds: ['harvest-bread', 'amul-butter'],
+  },
+  {
+    label: 'Oats / Cornflakes',
+    keywords: ['oats', 'cornflakes', 'muesli', 'chocos', 'poha', 'daliya', 'upma', 'suji', 'sooji', 'rava', 'ओट्स', 'पोहा', 'सूजी'],
+    candidateIds: ['harvest-bread', 'amul-milk', 'aashirvaad-atta'],
+  },
+  {
+    label: 'Maida / Besan',
+    keywords: ['maida', 'besan', 'gram flour', 'cornflour', 'sattu', 'मैदा', 'बेसन'],
+    candidateIds: ['aashirvaad-atta', 'toor-dal', 'basmati-rice'],
+  },
+  {
+    label: 'Moong / Chana Dal / Rajma',
+    keywords: ['moong dal', 'mung dal', 'masoor dal', 'chana dal', 'urad dal', 'rajma', 'chole', 'chana', 'kabuli chana', 'मूंग दाल', 'राजमा', 'छोले'],
+    candidateIds: ['toor-dal', 'basmati-rice'],
+  },
+  {
+    label: 'Refined / Sunflower Oil',
+    keywords: ['refined oil', 'sunflower oil', 'olive oil', 'groundnut oil', 'soyabean oil', 'saffola', 'cooking oil', 'रिफाइंड'],
+    candidateIds: ['fortune-oil', 'amul-butter'],
+  },
+  {
+    label: 'Sabzi / Vegetables',
+    keywords: ['aloo', 'alu', 'potato', 'pyaz', 'pyaaz', 'onion', 'tamatar', 'tomato', 'bhindi', 'gobhi', 'palak', 'matar', 'mirch', 'adrak', 'lahsun', 'garlic', 'ginger', 'dhaniya', 'sabzi', 'sabji', 'vegetables', 'veggies', 'आलू', 'प्याज', 'टमाटर', 'सब्जी', 'कांदा', 'बटाटा'],
+    candidateIds: ['toor-dal', 'basmati-rice', 'aashirvaad-atta'],
+  },
+  {
+    label: 'Fruits',
+    keywords: ['apple', 'banana', 'kela', 'seb', 'mango', 'aam', 'orange', 'grapes', 'papaya', 'fruit', 'fruits', 'phal', 'सेब', 'केला', 'फल'],
+    candidateIds: ['amul-milk', 'parle-g', 'harvest-bread'],
+  },
+  {
+    label: 'Spices (Masala)',
+    keywords: ['haldi', 'turmeric', 'mirchi', 'chilli powder', 'jeera', 'cumin', 'garam masala', 'dhaniya powder', 'masala', 'spices', 'mdh', 'everest', 'हल्दी', 'मसाला'],
+    candidateIds: ['tata-salt', 'fortune-oil', 'toor-dal'],
+  },
+  {
+    label: 'Jam / Ketchup / Honey',
+    keywords: ['jam', 'kissan', 'ketchup', 'sauce', 'tomato sauce', 'peanut butter', 'honey', 'shahad', 'mayonnaise', 'mayo', 'जैम', 'सॉस', 'शहद'],
+    candidateIds: ['amul-butter', 'harvest-bread', 'maggi-4pack'],
+  },
+  {
+    label: 'Soap / Shampoo / Toothpaste',
+    keywords: ['soap', 'bath soap', 'lux', 'lifebuoy', 'dove', 'dettol', 'shampoo', 'conditioner', 'toothpaste', 'colgate', 'pepsodent', 'brush', 'toothbrush', 'handwash', 'harpic', 'vim', 'dishwash', 'lizol', 'phenyl', 'शैम्पू', 'टूथपेस्ट', 'साबुन'],
+    candidateIds: ['surf-excel', 'tata-salt'],
+  },
+  {
+    label: 'Chicken / Meat',
+    keywords: ['chicken', 'mutton', 'fish', 'meat', 'sausage', 'salami', 'चिकन', 'मटन'],
+    candidateIds: ['farm-eggs', 'toor-dal', 'basmati-rice'],
+  },
+  {
+    label: 'Green Tea / Milk Powder',
+    keywords: ['green tea', 'lipton', 'bournvita', 'horlicks', 'complan', 'milk powder', 'almond milk', 'soya milk'],
+    candidateIds: ['tata-tea', 'amul-milk'],
+  },
+];
+
+export interface AlternativeProductSuggestion {
+  id: string;
+  name: string;
+  price: number;
+}
+
+export function findInStockAlternativesForProduct(
+  productId: string,
+  inStockIds: Set<string>,
+  maxCount = 2,
+): AlternativeProductSuggestion[] {
+  const results: AlternativeProductSuggestion[] = [];
+  const used = new Set<string>([productId]);
+
+  const pref = LOCAL_SUBSTITUTE_PREFERENCES[productId];
+  if (pref) {
+    for (const candidateId of pref.candidateIds) {
+      if (results.length >= maxCount) break;
+      if (used.has(candidateId) || !inStockIds.has(candidateId)) continue;
+      const prod = PRODUCTS.find((p) => p.id === candidateId);
+      if (prod) {
+        results.push({ id: prod.id, name: prod.name, price: prod.price });
+        used.add(prod.id);
+      }
+    }
+  }
+
+  const targetProd = PRODUCTS.find((p) => p.id === productId);
+  if (results.length < maxCount && targetProd) {
+    for (const prod of PRODUCTS) {
+      if (results.length >= maxCount) break;
+      if (used.has(prod.id) || !inStockIds.has(prod.id)) continue;
+      if (prod.category === targetProd.category) {
+        results.push({ id: prod.id, name: prod.name, price: prod.price });
+        used.add(prod.id);
+      }
+    }
+  }
+
+  if (results.length < maxCount) {
+    for (const prod of PRODUCTS) {
+      if (results.length >= maxCount) break;
+      if (used.has(prod.id) || !inStockIds.has(prod.id)) continue;
+      results.push({ id: prod.id, name: prod.name, price: prod.price });
+      used.add(prod.id);
+    }
+  }
+
+  return results;
+}
+
+export function detectUnavailableNonCatalogItem(
+  transcript: string,
+  inStockIds: Set<string>,
+): { requestedLabel: string; alternatives: AlternativeProductSuggestion[] } | null {
+  const cleaned = toAsciiDigits(transcript)
+    .toLowerCase()
+    .replace(/[।.,!?'"()]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return null;
+
+  for (const entry of NON_CATALOG_ALTERNATIVES) {
+    const matched = entry.keywords.some((kw) => {
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(?:^|\\s)${escaped}(?:$|\\s)`).test(cleaned);
+    });
+    if (!matched) continue;
+
+    const alternatives: AlternativeProductSuggestion[] = [];
+    for (const cid of entry.candidateIds) {
+      if (alternatives.length >= 2) break;
+      if (!inStockIds.has(cid)) continue;
+      const prod = PRODUCTS.find((p) => p.id === cid);
+      if (prod) {
+        alternatives.push({ id: prod.id, name: prod.name, price: prod.price });
+      }
+    }
+    if (alternatives.length === 0) {
+      for (const prod of PRODUCTS) {
+        if (inStockIds.has(prod.id)) {
+          alternatives.push({ id: prod.id, name: prod.name, price: prod.price });
+          if (alternatives.length >= 2) break;
+        }
+      }
+    }
+
+    return {
+      requestedLabel: entry.label,
+      alternatives,
+    };
+  }
+
+  // Generic detection when user explicitly requests an unknown item (e.g. "avocado chahiye", "need quinoa", "matcha de do")
+  const orderVerbMatch =
+    cleaned.match(
+      /(?:add|want|need|give me|get me|order|send|bring|chahiye|chahie|de do|dedo|dijiye|lao|la do|bhej do|mangwa|manga|hai kya|milega|available)\s+([a-z\u0900-\u097F\u0980-\u09FF]{3,24})/i,
+    ) ||
+    cleaned.match(
+      /([a-z\u0900-\u097F\u0980-\u09FF]{3,24})\s+(?:chahiye|chahie|de do|dedo|dijiye|lao|la do|add kar|add karo|hai kya|milega|hoga kya|available hai)/i,
+    );
+
+  if (orderVerbMatch?.[1]) {
+    const candidateWord = orderVerbMatch[1].trim();
+    const stopWords = new Set([
+      'order', 'cart', 'bill', 'total', 'item', 'items', 'kuch', 'aur', 'please', 'bhai',
+      'didi', 'confirm', 'place', 'cancel', 'remove', 'delete', 'delivery', 'price', 'rupees',
+      'time', 'shop', 'store', 'kirana', 'voice', 'pin', 'hello', 'namaste', 'haan', 'nahi',
+      'mera', 'meri', 'aapka', 'this', 'that', 'some', 'more', 'anything', 'something',
+    ]);
+    if (!stopWords.has(candidateWord)) {
+      const displayLabel = candidateWord.charAt(0).toUpperCase() + candidateWord.slice(1);
+      const fallbackAlts = PRODUCTS.filter((p) => inStockIds.has(p.id))
+        .slice(0, 2)
+        .map((p) => ({ id: p.id, name: p.name, price: p.price }));
+      return {
+        requestedLabel: displayLabel,
+        alternatives: fallbackAlts,
+      };
+    }
+  }
+
+  return null;
+}
+
+export function isAssistantAlternativeOfferMessage(text: string): boolean {
+  return /(?:available nahi|not available|out of stock|stock mein nahi|stock me nahi|nahi hai|उपलब्ध नहीं|नहीं है|নেই|नाही|iske badle|instead|alternative|substitute|बदले|বদলে|ऐवजी)/i.test(
+    text,
+  );
+}
+
+export function extractSuggestedProductFromAssistantText(
+  assistantText: string,
+  inStockIds: Set<string>,
+): { productId: string; quantity: number } | null {
+  if (!assistantText || !isAssistantAlternativeOfferMessage(assistantText)) return null;
+  const lower = assistantText.toLowerCase();
+
+  // Prefer product mentioned AFTER "badle / instead / try / alternative"
+  const splitIdx = lower.search(/(?:badle|instead|try|alternative|substitute|बदले|বদলে|ऐवजी|available hai|is available|उपलब्ध)/);
+  const searchRegion = splitIdx >= 0 ? lower.slice(splitIdx) : lower;
+
+  let bestMatch: { productId: string; index: number } | null = null;
+  for (const prod of PRODUCTS) {
+    if (!inStockIds.has(prod.id)) continue;
+    const namesToCheck = [prod.name.toLowerCase(), ...prod.aliases.map((a) => a.toLowerCase())];
+    for (const candidate of namesToCheck) {
+      if (candidate.length < 3) continue;
+      const idx = searchRegion.indexOf(candidate);
+      if (idx >= 0 && (!bestMatch || idx < bestMatch.index)) {
+        bestMatch = { productId: prod.id, index: idx };
+      }
+    }
+  }
+
+  return bestMatch ? { productId: bestMatch.productId, quantity: 1 } : null;
+}
+
 
 

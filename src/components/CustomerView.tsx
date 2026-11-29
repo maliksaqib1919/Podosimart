@@ -10,7 +10,6 @@ import {
   Footprints,
   GitBranch,
   Lock,
-  MessageCircle,
   Mic,
   MicOff,
   Minus,
@@ -59,6 +58,7 @@ import { AudioTranscribeButton } from './AudioTranscribeButton';
 import { BudgetBundleMaker } from './BudgetBundleMaker';
 import { NeighborhoodMap } from './NeighborhoodMap';
 import { ParchiScannerModal } from './ParchiScannerModal';
+import { ShareOrderButton } from './ShareOrderButton';
 import { SmartImage } from './SmartImage';
 
 const STEP_RANK: Record<OrderStepStatus, number> = {
@@ -74,17 +74,6 @@ function getOrderOverallStep(order: Order): number {
   const allDelivered = order.splits.every((s) => s.status === 'delivered');
   if (allDelivered) return 3;
   return Math.max(...order.splits.map((s) => STEP_RANK[s.status]));
-}
-
-function buildWhatsAppOrderLink(order: Order): string {
-  const itemLines = order.splits
-    .flatMap((s) =>
-      s.items.map((i) => `• ${i.quantity}× ${i.name} (${i.packSize}) — ₹${i.lineTotal}`),
-    )
-    .join('\n');
-  const shops = order.splits.map((s) => `${s.storeName} (${s.distanceMeters}m)`).join(' + ');
-  const msg = `Namaste PadosiMart! Tracking / Reorder for Order #${order.id}\nCustomer: ${order.customerName}\nShops: ${shops}\nItems:\n${itemLines}\nTotal: ₹${order.totalAmount} (${order.paymentMethod === 'KHATA' ? 'Smart Khata' : 'Cash on Delivery'})\nFree 500m Walk Delivery — Saved ₹${order.savingsVsDarkStore}!`;
-  return `https://wa.me/?text=${encodeURIComponent(msg)}`;
 }
 
 export function CustomerView() {
@@ -797,15 +786,7 @@ export function CustomerView() {
                 <span>{t.customer.openMerchantView}</span>
               </button>
               {!confirmedOrder.isCancelled && (
-                <a
-                  href={buildWhatsAppOrderLink(confirmedOrder)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3.5 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[#0F766E] text-xs font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                >
-                  <MessageCircle className="w-3.5 h-3.5" />
-                  <span>{t.customer.trackWhatsApp}</span>
-                </a>
+                <ShareOrderButton order={confirmedOrder} size="sm" align="right" />
               )}
               <button
                 type="button"

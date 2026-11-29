@@ -7,11 +7,15 @@ import {
   buildLocalRestockAdvice,
   buildLocalSplitAdvice,
   buildPoliteKhataReminderLocal,
+  detectUnavailableNonCatalogItem,
   extractBudgetFromPrompt,
+  extractSuggestedProductFromAssistantText,
+  findInStockAlternativesForProduct,
   isCheckoutIntentPhrase,
   isSimpleAffirmativePhrase,
   parseHinglishCartLocal,
   parseHinglishStockLocal,
+  type AlternativeProductSuggestion,
   type BudgetBundleResult,
   type MerchantPromoResult,
   type ParsedCartResult,
@@ -884,6 +888,46 @@ function getPersonaLeadPhrase(personaName: string, language: AppLanguage): strin
   }
 }
 
+function formatUnavailableWithAlternatives(
+  unavailableName: string,
+  alternatives: AlternativeProductSuggestion[],
+  language: AppLanguage,
+  addedPrefix = '',
+): string {
+  const altLabels = alternatives.map((a) => `${a.name} (₹${a.price})`);
+  const joiner =
+    language === 'en-IN'
+      ? ' or '
+      : language === 'hi-IN'
+        ? ' या '
+        : language === 'bn-IN'
+          ? ' বা '
+          : language === 'mr-IN'
+            ? ' किंवा '
+            : ' ya ';
+  const altPhrase = altLabels.join(joiner);
+
+  if (!altPhrase) {
+    const noAltByLang: Record<AppLanguage, string> = {
+      'en-IN': `${addedPrefix}Sorry, ${unavailableName} is currently not available at nearby Kiranas. Would you like to order something else?`,
+      'hi-Latn': `${addedPrefix}Sorry ji, ${unavailableName} abhi available nahi hai. Koi aur grocery item add karoon?`,
+      'hi-IN': `${addedPrefix}माफ़ कीजिए जी, ${unavailableName} अभी उपलब्ध नहीं है। कोई और सामान जोड़ूँ?`,
+      'bn-IN': `${addedPrefix}দুঃখিত, ${unavailableName} এখন পাওয়া যাচ্ছে না। অন্য কোনো পণ্য যোগ করব?`,
+      'mr-IN': `${addedPrefix}माफ करा जी, ${unavailableName} सध्या उपलब्ध नाही. दुसरी कोणती वस्तू जोडू का?`,
+    };
+    return noAltByLang[language];
+  }
+
+  const withAltByLang: Record<AppLanguage, string> = {
+    'en-IN': `${addedPrefix}Sorry, ${unavailableName} is not available right now — instead, we have ${altPhrase} in stock. Should I add that for you?`,
+    'hi-Latn': `${addedPrefix}Sorry ji, ${unavailableName} abhi available nahi hai — iske badle ${altPhrase} stock mein hai, kya woh add kar doon?`,
+    'hi-IN': `${addedPrefix}माफ़ कीजिए जी, ${unavailableName} अभी उपलब्ध नहीं है — इसके बदले ${altPhrase} उपलब्ध है, क्या वह जोड़ दूँ?`,
+    'bn-IN': `${addedPrefix}দুঃখিত, ${unavailableName} এখন পাওয়া যাচ্ছে না — এর বদলে ${altPhrase} স্টকে আছে, ওটা কি যোগ করে দেব?`,
+    'mr-IN': `${addedPrefix}माफ करा जी, ${unavailableName} सध्या उपलब्ध नाही — त्याऐवजी ${altPhrase} स्टॉकमध्ये आहे, ते जोडू का?`,
+  };
+  return withAltByLang[language];
+}
+
 function buildLocalAssistantReply(
   text: string,
   language: AppLanguage,
@@ -892,17 +936,77 @@ function buildLocalAssistantReply(
   hasPriorHistory: boolean,
   cartTotal = 0,
   lastAssistantAskedConfirm = false,
+  inStockIds: Set<string> = new Set(PRODUCTS.map((p) => p.id)),
+  lastAssistantText = '',
 ): AssistantTurnResult {
   const effectiveLang = detectEffectiveLanguage(text, language);
   const lead = getPersonaLeadPhrase(personaName, effectiveLang);
   const parsed = parseHinglishCartLocal(text);
   const lower = text.toLowerCase();
-  const wantsCheckout =
-    isCheckoutIntentPhrase(text) ||
-    (lastAssistantAskedConfirm && cartCount > 0 && isSimpleAffirmativePhrase(text));
 
-  if (parsed.items.length > 0) {
-    const itemSummary = parsed.items
+  // If the previous assistant turn offered an alternative and user accepted it ("haan", "yes", "woh add kar do"), add that suggested alternative!
+  const suggestedAltFromPrev = extractSuggestedProductFromAssistantText(
+    lastAssistantText,
+    inStockIds,
+  );
+  const acceptedSuggestedAlt =
+    parsed.items.length === 0 &&
+    suggestedAltFromPrev &&
+    (isSimpleAffirmativePhrase(text) ||
+      /(?:woh|wo|wahi|yeh|ye|same|that|add kar|add karo|de do|dedo|le lo|chahiye)/i.test(lower));
+
+  const effectiveParsedItems = acceptedSuggestedAlt
+    ? [suggestedAltFromPrev]
+    : parsed.items;
+
+  const inStockParsed = effectiveParsedItems.filter((item) => inStockIds.has(item.productId));
+  const outOfStockParsed = effectiveParsedItems.filter((item) => !inStockIds.has(item.productId));
+
+  const wantsCheckout =
+    !acceptedSuggestedAlt &&
+    (isCheckoutIntentPhrase(text) ||
+      (lastAssistantAskedConfirm && cartCount > 0 && isSimpleAffirmativePhrase(text)));
+
+  // Case 1: User requested a catalog item that is currently OUT OF STOCK across nearby stores
+  if (outOfStockParsed.length > 0) {
+    const firstOos = outOfStockParsed[0];
+    const oosProduct = PRODUCTS.find((p) => p.id === firstOos.productId);
+    const oosLabel = oosProduct?.name ?? 'Yeh item';
+    const alternatives = findInStockAlternativesForProduct(firstOos.productId, inStockIds, 2);
+
+    let addedPrefix = '';
+    if (inStockParsed.length > 0) {
+      const addedNames = inStockParsed
+        .map((item) => {
+          const prod = PRODUCTS.find((p) => p.id === item.productId);
+          return prod ? `${item.quantity} ${prod.name}` : '';
+        })
+        .filter(Boolean)
+        .join(', ');
+      addedPrefix =
+        effectiveLang === 'en-IN'
+          ? `${lead} Added ${addedNames}. `
+          : effectiveLang === 'hi-IN'
+            ? `${lead} ${addedNames} जोड़ दिया। `
+            : effectiveLang === 'bn-IN'
+              ? `${lead} ${addedNames} যোগ করেছি। `
+              : effectiveLang === 'mr-IN'
+                ? `${lead} ${addedNames} जोडले. `
+                : `${lead} ${addedNames} add kar diya. `;
+    }
+
+    return {
+      reply: formatUnavailableWithAlternatives(oosLabel, alternatives, effectiveLang, addedPrefix),
+      items: inStockParsed,
+      removeItems: [],
+      isOrderConfirmation: false,
+      engine: 'local',
+    };
+  }
+
+  // Case 2: All requested catalog items are IN STOCK
+  if (inStockParsed.length > 0) {
+    const itemSummary = inStockParsed
       .map((item) => {
         const prod = PRODUCTS.find((p) => p.id === item.productId);
         return prod ? `${item.quantity} ${prod.name}` : '';
@@ -910,11 +1014,15 @@ function buildLocalAssistantReply(
       .filter(Boolean)
       .join(', ');
 
-    const addedSubtotal = parsed.items.reduce((sum, item) => {
+    const addedSubtotal = inStockParsed.reduce((sum, item) => {
       const prod = PRODUCTS.find((p) => p.id === item.productId);
       return sum + (prod ? prod.price * item.quantity : 0);
     }, 0);
-    const effectiveTotal = cartTotal > 0 ? cartTotal : addedSubtotal;
+    const effectiveTotal = acceptedSuggestedAlt
+      ? cartTotal + addedSubtotal
+      : cartTotal > 0
+        ? cartTotal
+        : addedSubtotal;
     const totalPhraseEn = effectiveTotal > 0 ? ` — total is ₹${effectiveTotal}` : '';
     const totalPhraseHiLatn = effectiveTotal > 0 ? `, total ₹${effectiveTotal} hua hai` : '';
     const totalPhraseHi = effectiveTotal > 0 ? `, कुल ₹${effectiveTotal} हुआ है` : '';
@@ -931,7 +1039,7 @@ function buildLocalAssistantReply(
 
     return {
       reply: replyByLang[effectiveLang],
-      items: parsed.items,
+      items: inStockParsed,
       removeItems: [],
       isOrderConfirmation: wantsCheckout,
       engine: 'local',
@@ -951,6 +1059,22 @@ function buildLocalAssistantReply(
       items: [],
       removeItems: [],
       isOrderConfirmation: true,
+      engine: 'local',
+    };
+  }
+
+  // Case 3: User asked for an item NOT carried in the Kirana catalog (e.g., Paneer, Dahi, Sugar, Coffee, Vegetables, etc.)
+  const unavailableNonCatalog = detectUnavailableNonCatalogItem(text, inStockIds);
+  if (unavailableNonCatalog) {
+    return {
+      reply: formatUnavailableWithAlternatives(
+        unavailableNonCatalog.requestedLabel,
+        unavailableNonCatalog.alternatives,
+        effectiveLang,
+      ),
+      items: [],
+      removeItems: [],
+      isOrderConfirmation: false,
       engine: 'local',
     };
   }
@@ -1048,12 +1172,21 @@ export async function sendAssistantTurnWithAI(
     cartCount: number;
     cartTotal?: number;
     lastAssistantAskedConfirm?: boolean;
+    inStockProductIds?: string[];
     history?: Array<{ speaker: 'user' | 'assistant'; text: string }>;
   },
   mode: AIEngineMode,
 ): Promise<AssistantTurnResult> {
   const history = Array.isArray(payload.history) ? payload.history : [];
   const hasPriorHistory = history.length > 0;
+  const lastAssistantText =
+    [...history].reverse().find((h) => h.speaker === 'assistant')?.text ?? '';
+  const inStockSet = new Set(
+    Array.isArray(payload.inStockProductIds) && payload.inStockProductIds.length > 0
+      ? payload.inStockProductIds
+      : PRODUCTS.map((p) => p.id),
+  );
+
   const localCheck = buildLocalAssistantReply(
     payload.text,
     payload.language,
@@ -1062,6 +1195,8 @@ export async function sendAssistantTurnWithAI(
     hasPriorHistory,
     payload.cartTotal ?? 0,
     Boolean(payload.lastAssistantAskedConfirm),
+    inStockSet,
+    lastAssistantText,
   );
 
   if (mode === 'local') {
@@ -1088,7 +1223,9 @@ export async function sendAssistantTurnWithAI(
           catalog: PRODUCTS.map((p) => ({
             id: p.id,
             name: `${p.name} ${p.packSize}`,
+            category: p.category,
             price: p.price,
+            inStock: inStockSet.has(p.id),
             aliases: p.aliases.slice(0, 4),
           })),
         }),
@@ -1111,7 +1248,7 @@ export async function sendAssistantTurnWithAI(
 
     const addItems = Array.isArray(parsed.items)
       ? parsed.items.filter(
-          (i) => i && validIds.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
+          (i) => i && inStockSet.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
         )
       : [];
     const removeItems = Array.isArray(parsed.removeItems)
@@ -1143,9 +1280,18 @@ export async function sendAssistantTurnWithAI(
   // Tier 2 & Tier 3 Client-side Fallback (Vercel / direct backup): `gemini-2.5-flash` -> `gemini-2.5-flash-lite` -> `gemini-3.1-flash-lite` (strict 4s timeout each)
   const clientAi = getClientGemini();
   if (clientAi) {
-    const compactCatalog = PRODUCTS.map(
-      (p) => `${p.id}|${p.name} ${p.packSize}|Rs${p.price}|${p.aliases.slice(0, 4).join(',')}`,
-    ).join('\n');
+    const inStockProducts = PRODUCTS.filter((p) => inStockSet.has(p.id));
+    const outOfStockProducts = PRODUCTS.filter((p) => !inStockSet.has(p.id));
+    const compactCatalog = inStockProducts
+      .map(
+        (p) =>
+          `${p.id}|${p.name} ${p.packSize}|Rs${p.price}|${p.category}|${p.aliases.slice(0, 4).join(',')}`,
+      )
+      .join('\n');
+    const outOfStockText =
+      outOfStockProducts.length > 0
+        ? outOfStockProducts.map((p) => `${p.name} (${p.id})`).join(', ')
+        : 'None';
 
     const personaVibe =
       payload.personaName === 'Meera'
@@ -1158,11 +1304,13 @@ export async function sendAssistantTurnWithAI(
       `You are ${payload.personaName}, an ultra-fast PadosiMart Kirana voice helper (${payload.role}). Vibe: ${personaVibe}\n` +
       `LANGUAGE: Auto-detect user's language (Hinglish, Hindi, Bengali, Marathi, Tamil, English) and reply in THAT SAME native language (default ${payload.language}).\n` +
       `Cart (${payload.cartCount} items): ${payload.cartSummary}\n` +
-      `Catalog:\n${compactCatalog}\n` +
-      `RULES: 1) Reply in EXACTLY 1 short, warm, natural sentence only (no markdown/emojis). ` +
+      `IN-STOCK Catalog:\n${compactCatalog}\n` +
+      `CURRENTLY OUT OF STOCK (DO NOT ADD): ${outOfStockText}\n` +
+      `RULES: 1) Reply in 1–2 short, warm, natural sentences (no markdown/emojis). ` +
       `2) NEVER repeat welcome greetings when history exists. ` +
-      `3) Put added items in "items", removed in "removeItems", state cart total ₹, and ask to confirm. ` +
-      `4) Set isOrderConfirmation=true if user confirms/places order (including "haan"/"yes" right after you asked to confirm) and cartCount > 0; mention moving to 4-digit Voice PIN.`;
+      `3) Put ONLY IN-STOCK added items in "items", removed in "removeItems", state cart total ₹, and ask to confirm. ` +
+      `4) UNAVAILABLE / OUT-OF-STOCK ITEMS (STRICT): If user asks for ANY item that is out of stock OR not in the IN-STOCK Catalog (like paneer, dahi, sugar, coffee, ghee, vegetables, cold drink, etc.), NEVER add it to "items" — politely say in their language that this item is not available right now AND immediately suggest 1–2 closest real IN-STOCK alternatives from the IN-STOCK Catalog with ₹ price (e.g. "Sorry ji, Paneer abhi available nahi hai — iske badle Amul Butter ₹58 ya Amul Taaza Milk ₹28 available hai, add kar doon?"). If user says yes/haan to that suggested alternative, add that suggested IN-STOCK item to "items". ` +
+      `5) Set isOrderConfirmation=true if user confirms/places order (including "haan"/"yes" right after you asked to confirm cart — NOT after offering an alternative) and cartCount > 0; mention moving to 4-digit Voice PIN.`;
 
     const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
     for (const h of history.slice(-6)) {
@@ -1193,7 +1341,7 @@ export async function sendAssistantTurnWithAI(
             contents,
             config: {
               systemInstruction,
-              maxOutputTokens: 160,
+              maxOutputTokens: 200,
               ...(candidate.useZeroBudget ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
               responseMimeType: 'application/json',
               responseSchema: {
@@ -1242,7 +1390,7 @@ export async function sendAssistantTurnWithAI(
 
         const addItems = Array.isArray(parsed.items)
           ? parsed.items.filter(
-              (i) => i && validIds.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
+              (i) => i && inStockSet.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
             )
           : [];
         const removeItems = Array.isArray(parsed.removeItems)

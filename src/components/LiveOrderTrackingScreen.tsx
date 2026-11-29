@@ -35,6 +35,7 @@ import {
   subscribeToSupabaseOrderById,
   type SupabaseOrderRow,
 } from '../utils/supabaseClient';
+import { ShareOrderButton } from './ShareOrderButton';
 
 interface LiveOrderTrackingScreenProps {
   orderId: string;
@@ -377,18 +378,20 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
     lastSyncedStageRef.current = initialAlreadyDelivered ? 'delivered' : null;
   }, [order?.id, partnerName, storeName, allOrderItems, language, initialAlreadyDelivered]);
 
-  // Real-Time Supabase Sync for the active order_id (initial load on refresh + live Realtime UPDATE events)
+  // Bulletproof Real-Time Supabase Sync for active order_id (initial load + Realtime UPDATE + 2.5s polling backup)
   useEffect(() => {
     if (!activeSupabaseOrderId || !isSupabaseConfigured) return;
 
     let active = true;
+    let initialLoaded = false;
+    let isDeliveredCloud = false;
 
-    const applyCloudRow = (row: SupabaseOrderRow, isRealtimeEvent: boolean) => {
+    const applyCloudRow = (row: SupabaseOrderRow, isLiveUpdate: boolean) => {
       if (!active) return;
       const mappedStep = mapSupabaseStatusToStep(row.status);
-      setCloudStep(mappedStep);
-      lastSyncedStageRef.current = mappedStep;
-      syncOrderFromSupabase(row);
+      if (mappedStep === 'delivered') {
+        isDeliveredCloud = true;
+      }
 
       const cleanMessage = (row.dukandar_message || '').trim();
       const noticeFallback = buildDukandarNotification({
@@ -402,7 +405,16 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
       const finalMsg = cleanMessage || noticeFallback.message;
       const sig = `${row.id}:${row.status}:${finalMsg}`;
 
-      if (isRealtimeEvent && lastCloudToastSigRef.current !== sig) {
+      // Skip redundant state churn if 2.5s poll returned the exact same state we already applied
+      if (isLiveUpdate && lastCloudToastSigRef.current === sig) {
+        return;
+      }
+
+      setCloudStep(mappedStep);
+      lastSyncedStageRef.current = mappedStep;
+      syncOrderFromSupabase(row);
+
+      if (isLiveUpdate && lastCloudToastSigRef.current !== sig) {
         lastCloudToastSigRef.current = sig;
 
         // Sleek floating Dukandar toast notification + soft chime
@@ -431,32 +443,38 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
         if (!chatOpenRef.current) {
           setUnreadCount((c) => c + 1);
         }
-      } else if (!isRealtimeEvent && cleanMessage) {
-        // On page refresh, make sure the latest cloud dukandar_message is also visible inside Delivery Chat
+      } else if (!isLiveUpdate) {
         lastCloudToastSigRef.current = sig;
-        const chatMsgId = `sb-init-${row.id}-${row.status}`;
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === chatMsgId || m.text === cleanMessage)) return prev;
-          return [
-            ...prev,
-            {
-              id: chatMsgId,
-              sender: 'partner',
-              text: cleanMessage,
-              timeLabel: formatTimeNow(),
-            },
-          ];
-        });
+        if (cleanMessage) {
+          // On page refresh, ensure the latest cloud dukandar_message is visible inside Delivery Chat
+          const chatMsgId = `sb-init-${row.id}-${row.status}`;
+          setMessages((prev) => {
+            if (prev.some((m) => m.id === chatMsgId || m.text === cleanMessage)) return prev;
+            return [
+              ...prev,
+              {
+                id: chatMsgId,
+                sender: 'partner',
+                text: cleanMessage,
+                timeLabel: formatTimeNow(),
+              },
+            ];
+          });
+        }
       }
     };
 
     void fetchSupabaseOrderById(activeSupabaseOrderId).then((row) => {
+      initialLoaded = true;
       if (row) applyCloudRow(row, false);
     });
 
     const unsubscribe = subscribeToSupabaseOrderById(
       activeSupabaseOrderId,
-      (updatedRow) => applyCloudRow(updatedRow, true),
+      (updatedRow) => {
+        initialLoaded = true;
+        applyCloudRow(updatedRow, true);
+      },
       (status) => {
         if (active) {
           setCloudRealtimeConnected(status === 'SUBSCRIBED');
@@ -464,8 +482,20 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
       },
     );
 
+    // 2.5-second polling backup guarantees phone updates immediately even if WebSockets sleep/drop
+    const pollInterval = window.setInterval(() => {
+      if (!active || isDeliveredCloud) return;
+      void fetchSupabaseOrderById(activeSupabaseOrderId).then((row) => {
+        if (!active || !row) return;
+        const treatAsLive = initialLoaded;
+        initialLoaded = true;
+        applyCloudRow(row, treatAsLive);
+      });
+    }, 2500);
+
     return () => {
       active = false;
+      window.clearInterval(pollInterval);
       setCloudRealtimeConnected(false);
       unsubscribe();
     };
@@ -958,7 +988,7 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {stageIdx === 3 && (
             <button
               type="button"
@@ -973,6 +1003,7 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
               <span>Replay Tracking</span>
             </button>
           )}
+          <ShareOrderButton order={order} size="md" align="right" />
           <button
             type="button"
             onClick={() => {

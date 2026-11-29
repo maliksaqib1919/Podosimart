@@ -34,6 +34,7 @@ import {
   mapSupabaseLanguageToApp,
   mapSupabaseStatusToStep,
   subscribeToAllSupabaseOrders,
+  supabaseConfigIssue,
   updateSupabaseOrderStatus,
   type SupabaseOrderRow,
   type SupabaseOrderStatus,
@@ -214,31 +215,101 @@ export function DukandarPanel() {
     [stores],
   );
 
-  const loadOrders = useCallback(async (isManual = false) => {
-    if (!isSupabaseConfigured) {
-      setLoading(false);
-      return;
-    }
-    if (isManual) {
-      setRefreshing(true);
-    } else {
-      setLoading(true);
-    }
-    setFetchError(null);
+  const knownOrderIdsRef = useRef<Set<string>>(new Set());
+  const initialLoadDoneRef = useRef<boolean>(false);
+  const updatingOrderIdRef = useRef<string | null>(null);
+  updatingOrderIdRef.current = updatingKey ? updatingKey.split(':')[0] : null;
 
-    const res = await fetchAllSupabaseOrders(60);
-    if (res.error) {
-      setFetchError(res.error);
-    } else {
-      setCloudOrders(res.orders);
-    }
-    setLoading(false);
-    setRefreshing(false);
-  }, []);
+  const notifyIncomingNewOrder = useCallback(
+    (incoming: SupabaseOrderRow) => {
+      setNewOrderIds((prev) =>
+        prev.includes(incoming.id) ? prev : [incoming.id, ...prev],
+      );
+      if (voiceAlertsEnabledRef.current) {
+        // Speak warm humanized Dukandar Voice Alert (shop-bell ding-dong + Gemini HD human voice)
+        triggerOrderVoiceAlert(incoming);
+      } else if (soundEnabledRef.current) {
+        playSoftDukandarChime();
+      }
+      const storeMeta = findStoreMeta(incoming.store_name);
+      const itemCount = incoming.items.reduce((sum, i) => sum + i.quantity, 0);
+      showDukandarToast({
+        storeName: `${incoming.store_name} · New Order!`,
+        message: `${incoming.customer_name} ordered ${itemCount || incoming.items.length} item${itemCount === 1 ? '' : 's'} (₹${incoming.total_amount}).`,
+        stageTag: 'Order Received',
+        storeAvatarSrc: storeMeta?.imageSrc,
+        tone: 'amber',
+        silent: true,
+      });
 
-  // Initial fetch + live Supabase Realtime subscription (`postgres_changes` on `orders`)
+      window.setTimeout(() => {
+        setNewOrderIds((prev) => prev.filter((id) => id !== incoming.id));
+      }, 22000);
+    },
+    [findStoreMeta, showDukandarToast, triggerOrderVoiceAlert],
+  );
+
+  const loadOrders = useCallback(
+    async (mode: 'initial' | 'manual' | 'poll' = 'initial') => {
+      if (!isSupabaseConfigured) {
+        setLoading(false);
+        return;
+      }
+      if (mode === 'manual') {
+        setRefreshing(true);
+      } else if (mode === 'initial') {
+        setLoading(true);
+      }
+      if (mode !== 'poll') {
+        setFetchError(null);
+      }
+
+      const res = await fetchAllSupabaseOrders(60);
+      if (res.error) {
+        if (mode !== 'poll') {
+          setFetchError(res.error);
+        }
+      } else {
+        setFetchError(null);
+        const fetched = res.orders;
+
+        if (!initialLoadDoneRef.current) {
+          knownOrderIdsRef.current = new Set(fetched.map((o) => o.id));
+          initialLoadDoneRef.current = true;
+          setCloudOrders(fetched);
+        } else {
+          // Detect any brand-new cross-device orders caught by the 2.5s polling backup
+          const brandNew: SupabaseOrderRow[] = [];
+          for (const row of fetched) {
+            if (!knownOrderIdsRef.current.has(row.id)) {
+              knownOrderIdsRef.current.add(row.id);
+              brandNew.push(row);
+            }
+          }
+
+          setCloudOrders((prev) => {
+            const activeUpdatingId = updatingOrderIdRef.current;
+            if (!activeUpdatingId) return fetched;
+            const localOptimistic = prev.find((o) => o.id === activeUpdatingId);
+            if (!localOptimistic) return fetched;
+            return fetched.map((o) => (o.id === activeUpdatingId ? localOptimistic : o));
+          });
+
+          if (brandNew.length > 0) {
+            notifyIncomingNewOrder(brandNew[0]);
+          }
+        }
+      }
+
+      if (mode === 'initial') setLoading(false);
+      if (mode === 'manual') setRefreshing(false);
+    },
+    [notifyIncomingNewOrder],
+  );
+
+  // Bulletproof Live Sync: Initial fetch + Supabase Realtime subscription + 2.5-second polling backup
   useEffect(() => {
-    void loadOrders(false);
+    void loadOrders('initial');
     if (!isSupabaseConfigured) return;
 
     const unsubscribe = subscribeToAllSupabaseOrders({
@@ -246,41 +317,20 @@ export function DukandarPanel() {
         setRealtimeState(status);
       },
       onInsert: (incoming) => {
-        let wasInserted = false;
+        const isFirstSeen = !knownOrderIdsRef.current.has(incoming.id);
+        knownOrderIdsRef.current.add(incoming.id);
+
         setCloudOrders((prev) => {
-          // Idempotent guard: never duplicate if already present
           if (prev.some((o) => o.id === incoming.id)) return prev;
-          wasInserted = true;
           return [incoming, ...prev];
         });
 
-        if (wasInserted) {
-          setNewOrderIds((prev) =>
-            prev.includes(incoming.id) ? prev : [incoming.id, ...prev],
-          );
-          if (voiceAlertsEnabledRef.current) {
-            // Speak warm humanized Dukandar Voice Alert (shop-bell ding-dong + Gemini HD human voice)
-            triggerOrderVoiceAlert(incoming);
-          } else if (soundEnabledRef.current) {
-            playSoftDukandarChime();
-          }
-          const storeMeta = findStoreMeta(incoming.store_name);
-          const itemCount = incoming.items.reduce((sum, i) => sum + i.quantity, 0);
-          showDukandarToast({
-            storeName: `${incoming.store_name} · New Order!`,
-            message: `${incoming.customer_name} ordered ${itemCount || incoming.items.length} item${itemCount === 1 ? '' : 's'} (₹${incoming.total_amount}).`,
-            stageTag: 'Order Received',
-            storeAvatarSrc: storeMeta?.imageSrc,
-            tone: 'amber',
-            silent: true,
-          });
-
-          window.setTimeout(() => {
-            setNewOrderIds((prev) => prev.filter((id) => id !== incoming.id));
-          }, 22000);
+        if (isFirstSeen) {
+          notifyIncomingNewOrder(incoming);
         }
       },
       onUpdate: (updated) => {
+        knownOrderIdsRef.current.add(updated.id);
         setCloudOrders((prev) => {
           const exists = prev.some((o) => o.id === updated.id);
           if (!exists) return [updated, ...prev];
@@ -289,10 +339,16 @@ export function DukandarPanel() {
       },
     });
 
+    // 2.5-second polling backup guarantees cross-device orders appear even if WebSockets sleep/drop
+    const pollInterval = window.setInterval(() => {
+      void loadOrders('poll');
+    }, 2500);
+
     return () => {
+      window.clearInterval(pollInterval);
       unsubscribe();
     };
-  }, [findStoreMeta, loadOrders, showDukandarToast, triggerOrderVoiceAlert]);
+  }, [loadOrders, notifyIncomingNewOrder]);
 
   const handleStatusUpdate = useCallback(
     async (order: SupabaseOrderRow, targetStatus: SupabaseOrderStatus) => {
@@ -399,17 +455,24 @@ export function DukandarPanel() {
                 <Store className="w-3.5 h-3.5" />
                 Dukandar Mode
               </span>
-              {realtimeState === 'SUBSCRIBED' ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/20 border border-emerald-300/40 text-[11px] font-bold text-emerald-100">
-                  <span className="w-2 h-2 rounded-full bg-emerald-300 animate-pulse" />
-                  Live Realtime Sync
+              {isSupabaseConfigured ? (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-400/20 border border-emerald-300/40 text-[11px] font-bold text-emerald-100"
+                  title={
+                    realtimeState === 'SUBSCRIBED'
+                      ? 'Supabase Realtime + 2.5s auto-sync active'
+                      : '2.5s cloud auto-sync active (connecting Realtime)'
+                  }
+                >
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  Live Sync ON
                 </span>
-              ) : isSupabaseConfigured ? (
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 text-[11px] font-semibold text-teal-100">
-                  <Radio className="w-3 h-3 animate-pulse" />
-                  Connecting Live Feed...
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400/20 border border-amber-300/40 text-[11px] font-bold text-amber-100">
+                  <Radio className="w-3 h-3" />
+                  Sync Key Needed
                 </span>
-              ) : null}
+              )}
               {voiceEngineHd && (
                 <span className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-400/20 border border-emerald-300/40 text-[10px] font-bold text-emerald-100">
                   <Sparkles className="w-3 h-3 text-emerald-200" />
@@ -457,7 +520,7 @@ export function DukandarPanel() {
             <button
               type="button"
               disabled={refreshing || !isSupabaseConfigured}
-              onClick={() => void loadOrders(true)}
+              onClick={() => void loadOrders('manual')}
               className="h-10 px-3 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
@@ -482,9 +545,9 @@ export function DukandarPanel() {
           <div className="space-y-1 text-xs sm:text-sm">
             <div className="font-bold">Supabase key required to connect Live Cloud Orders</div>
             <p className="text-amber-900/90 leading-relaxed">
-              Add <code className="px-1.5 py-0.5 rounded bg-amber-100 font-mono text-[11px]">VITE_SUPABASE_URL</code> and{' '}
-              <code className="px-1.5 py-0.5 rounded bg-amber-100 font-mono text-[11px]">VITE_SUPABASE_ANON_KEY</code> (or{' '}
-              <code className="px-1.5 py-0.5 rounded bg-amber-100 font-mono text-[11px]">VITE_SUPABASE_PUBLISHABLE_KEY</code>) in your environment settings to enable real-time cross-device sync on the <code className="font-mono text-[11px]">orders</code> table.
+              {supabaseConfigIssue ? `${supabaseConfigIssue}. ` : ''}
+              Set <code className="px-1.5 py-0.5 rounded bg-amber-100 font-mono text-[11px]">VITE_SUPABASE_URL</code> and{' '}
+              <code className="px-1.5 py-0.5 rounded bg-amber-100 font-mono text-[11px]">VITE_SUPABASE_ANON_KEY</code> (your <code className="font-mono text-[11px]">sb_publishable_...</code> or anon key) in your environment settings to enable cross-device sync on the <code className="font-mono text-[11px]">orders</code> table.
             </p>
           </div>
         </div>
@@ -501,7 +564,7 @@ export function DukandarPanel() {
           </div>
           <button
             type="button"
-            onClick={() => void loadOrders(true)}
+            onClick={() => void loadOrders('manual')}
             className="px-3 py-1.5 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700 cursor-pointer shrink-0"
           >
             Retry

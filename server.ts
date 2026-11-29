@@ -77,6 +77,38 @@ async function startServer() {
     const voiceName = VALID_VOICES.has(requestedVoice) ? requestedVoice : 'Puck';
     const personaName = reqUrl.searchParams.get('personaName')?.trim() || 'Nayan';
     const langInfo = getLanguageDirective(reqUrl.searchParams.get('lang'));
+    const oosSet = new Set(
+      (reqUrl.searchParams.get('oos') ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    );
+
+    const liveCatalog = [
+      { id: 'amul-milk', label: 'Amul Taaza Milk 500ml (₹28)' },
+      { id: 'harvest-bread', label: 'Harvest Gold Bread 400g (₹45)' },
+      { id: 'aashirvaad-atta', label: 'Aashirvaad Atta 5kg (₹240)' },
+      { id: 'tata-salt', label: 'Tata Salt 1kg (₹28)' },
+      { id: 'maggi-4pack', label: 'Maggi 4-Pack (₹56)' },
+      { id: 'fortune-oil', label: 'Fortune Mustard Oil 1L (₹155)' },
+      { id: 'amul-butter', label: 'Amul Butter 100g (₹58)' },
+      { id: 'tata-tea', label: 'Tata Tea Gold 250g (₹130)' },
+      { id: 'parle-g', label: 'Parle-G Family Pack (₹25)' },
+      { id: 'toor-dal', label: 'Toor Dal 1kg (₹165)' },
+      { id: 'farm-eggs', label: 'Farm Fresh Eggs 6pc (₹48)' },
+      { id: 'surf-excel', label: 'Surf Excel Detergent 500g (₹95)' },
+      { id: 'kurkure-masala', label: 'Kurkure Masala Munch 75g (₹20)' },
+      { id: 'basmati-rice', label: 'Basmati Rice 1kg (₹115)' },
+    ];
+    const inStockList = liveCatalog
+      .filter((item) => !oosSet.has(item.id))
+      .map((item) => item.label)
+      .join(', ');
+    const outOfStockList =
+      liveCatalog
+        .filter((item) => oosSet.has(item.id))
+        .map((item) => item.label)
+        .join(', ') || 'None';
 
     const personaVoiceVibe =
       personaName === 'Meera'
@@ -87,10 +119,12 @@ async function startServer() {
 
     const humanVoiceCoaching = `CRITICAL VOICE & LANGUAGE STYLE: Auto-detect the shopper's spoken language (Hinglish, Hindi, Bengali, Marathi, English, Tamil) and reply seamlessly in THAT SAME native language (default: ${langInfo.label}). ${langInfo.instruction} Persona vibe: ${personaVoiceVibe} Speak strictly like a real, warm, living Indian neighbor on a friendly phone call—never robotic, never formal, never read symbols, and never say "As an AI". Keep every reply super crisp and short (1–2 short spoken sentences max). HARD SAFETY RULE: While in TAKING_ORDER stage, NEVER say "your order is placed" or "order confirmed" — orders require the 4-digit Voice PIN step. When the shopper confirms/places their order, warmly ask them to speak or tap their 4-digit Voice PIN.`;
 
+    const liveStockCoaching = `LIVE INVENTORY & UNAVAILABLE ITEM RULE: PadosiMart ONLY has these IN-STOCK items right now: ${inStockList}. Currently OUT OF STOCK: ${outOfStockList}. If the shopper asks for ANY item that is out of stock OR not in the IN-STOCK list above (such as paneer, dahi/curd, sugar/chini, coffee, ghee, cold drink, chips brands, vegetables, soap, etc.), NEVER pretend to add it! Warmly tell them in their own language that this item is not available right now (e.g. "Sorry ji, Paneer abhi available nahi hai") AND immediately suggest 1–2 closest IN-STOCK alternatives from the list above with their ₹ price (e.g. "iske badle Amul Butter ₹58 ya Amul Taaza Milk ₹28 available hai, kya woh add kar doon?").`;
+
     const systemInstruction =
       role === 'merchant'
         ? `You are ${personaName}, the warm, trusted neighborhood voice sahayak for the Indian Kirana shopkeeper at ${storeName} on PadosiMart. ${humanVoiceCoaching} Help the shopkeeper naturally with incoming 500m walking orders, daily revenue history, Smart Khata polite credit reminders, fast-moving 24h restocks (Amul Milk, Harvest Gold Bread, Eggs, Atta), and store helpers (Raju, Sonu, Chotu).`
-        : `You are ${personaName}, the friendly real-human neighborhood shopping helper on PadosiMart (500m free walk delivery from Sharma Kirana 180m, Gupta General Store 310m, and Patel Daily Needs 440m with ₹0 handling, ₹0 delivery, and ₹0 surge fees). ${humanVoiceCoaching} Help shoppers add daily groceries to their cart, state the updated total price, and ask if they want to confirm the order. Never claim an order is placed before 4-digit Voice PIN verification.`;
+        : `You are ${personaName}, the friendly real-human neighborhood shopping helper on PadosiMart (500m free walk delivery from Sharma Kirana 180m, Gupta General Store 310m, and Patel Daily Needs 440m with ₹0 handling, ₹0 delivery, and ₹0 surge fees). ${humanVoiceCoaching} ${liveStockCoaching} Help shoppers add ONLY IN-STOCK daily groceries to their cart, state the updated total price, and ask if they want to confirm the order. Never claim an order is placed before 4-digit Voice PIN verification.`;
 
     let sessionClosed = false;
     let liveSession: Awaited<ReturnType<typeof ai.live.connect>> | null = null;

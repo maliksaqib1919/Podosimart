@@ -37,17 +37,6 @@ export interface SupabaseOrderRow {
 
 const ACTIVE_SUPABASE_ORDER_KEY = 'padosimart_active_supabase_order_id';
 
-const SUPABASE_URL = (
-  import.meta.env?.VITE_SUPABASE_URL ||
-  'https://sbdupeitplpbzwfhcxbx.supabase.co'
-).trim();
-
-const SUPABASE_KEY = (
-  import.meta.env?.VITE_SUPABASE_ANON_KEY ||
-  import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  ''
-).trim();
-
 function isValidSupabaseUrl(url: string): boolean {
   if (!url) return false;
   if (url.includes('YAHAN_') || url.includes('YOUR_')) return false;
@@ -66,8 +55,31 @@ function isValidSupabaseKey(key: string): boolean {
   return true;
 }
 
-export const isSupabaseConfigured: boolean =
-  isValidSupabaseUrl(SUPABASE_URL) && isValidSupabaseKey(SUPABASE_KEY);
+const SUPABASE_URL = (
+  import.meta.env?.VITE_SUPABASE_URL ||
+  'https://sbdupeitplpbzwfhcxbx.supabase.co'
+).trim();
+
+const RAW_ANON_KEY = (import.meta.env?.VITE_SUPABASE_ANON_KEY || '').trim();
+const RAW_PUBLISHABLE_KEY = (import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY || '').trim();
+
+const SUPABASE_KEY = isValidSupabaseKey(RAW_ANON_KEY)
+  ? RAW_ANON_KEY
+  : isValidSupabaseKey(RAW_PUBLISHABLE_KEY)
+    ? RAW_PUBLISHABLE_KEY
+    : RAW_ANON_KEY || RAW_PUBLISHABLE_KEY || '';
+
+export const supabaseConfigIssue: string | null = !isValidSupabaseUrl(SUPABASE_URL)
+  ? 'Invalid VITE_SUPABASE_URL — expected https://<project-id>.supabase.co'
+  : !SUPABASE_KEY
+    ? 'Missing VITE_SUPABASE_ANON_KEY (or VITE_SUPABASE_PUBLISHABLE_KEY) in environment settings'
+    : SUPABASE_KEY.startsWith('http://') || SUPABASE_KEY.startsWith('https://')
+      ? 'VITE_SUPABASE_ANON_KEY is set to a URL instead of your Supabase anon/publishable key (sb_publishable_... or eyJ...)'
+      : !isValidSupabaseKey(SUPABASE_KEY)
+        ? 'Invalid VITE_SUPABASE_ANON_KEY format — paste your Supabase anon/publishable key'
+        : null;
+
+export const isSupabaseConfigured: boolean = supabaseConfigIssue === null;
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(SUPABASE_URL, SUPABASE_KEY, {
@@ -298,42 +310,49 @@ export async function createSupabaseOrder(payload: {
   total_amount: number;
   language: string;
   dukandar_message: string;
-}): Promise<SupabaseOrderRow | null> {
-  if (!supabase) return null;
+}): Promise<{ row: SupabaseOrderRow | null; error?: string }> {
+  if (!supabase) {
+    const issue = supabaseConfigIssue ?? 'Supabase client not configured';
+    console.error('[PadosiMart Supabase] Order insert skipped:', issue);
+    return { row: null, error: issue };
+  }
+
+  // Strictly match the exact 7 columns of public.orders — no custom id or extra undefined fields
+  const exactRow = {
+    customer_name: String(payload.customer_name || 'Neighbor Customer'),
+    store_name: String(payload.store_name || 'Sharma Kirana Store'),
+    items: Array.isArray(payload.items) ? payload.items : [],
+    total_amount: Number(payload.total_amount) || 0,
+    status: 'Order Received' as SupabaseOrderStatus,
+    dukandar_message: String(payload.dukandar_message || ''),
+    language: String(payload.language || 'Hinglish'),
+  };
 
   try {
     const { data, error } = await supabase
       .from('orders')
-      .insert([
-        {
-          customer_name: payload.customer_name,
-          store_name: payload.store_name,
-          items: payload.items,
-          total_amount: payload.total_amount,
-          status: 'Order Received' as SupabaseOrderStatus,
-          language: payload.language,
-          dukandar_message: payload.dukandar_message,
-        },
-      ])
+      .insert([exactRow])
       .select()
       .single();
 
     if (error) {
-      console.warn('[PadosiMart Supabase] Failed to insert order:', error.message);
-      return null;
+      console.error('[PadosiMart Supabase] Failed to insert order into orders table:', error);
+      return { row: null, error: error.message || 'Database insert failed' };
     }
 
     const row = normalizeSupabaseOrderRow(data);
-    if (row) {
-      saveActiveSupabaseOrderId(row.id);
+    if (!row) {
+      const msg = 'Supabase insert returned no order row (check RLS SELECT policy on orders)';
+      console.error('[PadosiMart Supabase]', msg, data);
+      return { row: null, error: msg };
     }
-    return row;
+
+    saveActiveSupabaseOrderId(row.id);
+    return { row };
   } catch (err) {
-    console.warn(
-      '[PadosiMart Supabase] Order insert error:',
-      err instanceof Error ? err.message : err,
-    );
-    return null;
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[PadosiMart Supabase] Order insert exception:', err);
+    return { row: null, error: msg };
   }
 }
 
