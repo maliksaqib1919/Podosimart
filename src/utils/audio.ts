@@ -2,8 +2,10 @@ import type { AppLanguage, AssistantVoiceName, Order, ShopSplitOrder, SpeechLang
 import { sanitizeTextForSpeech, synthesizeHumanSpeech } from './aiClient';
 
 let sharedAudioCtx: AudioContext | null = null;
+let sharedNeuralNextPlayTime = 0;
 let activePlaybackFinishTimer: number | null = null;
 let activeBufferSource: AudioBufferSourceNode | null = null;
+const activeNeuralSources = new Set<AudioBufferSourceNode>();
 let activeHtmlAudio: HTMLAudioElement | null = null;
 let activeAudioObjectUrl: string | null = null;
 let speechGenerationSeq = 0;
@@ -82,20 +84,64 @@ function ensureVoicesLoaded(): void {
   }
 }
 
+let activeSpeechDelayTimer: number | null = null;
+let activeSpeechWatchdogTimer: number | null = null;
+let activeSpeechKeepAliveInterval: number | null = null;
+let speechUnlockedOnce = false;
+
 /**
- * Resumes Web Audio & `window.speechSynthesis` cleanly on user clicks
- * ("Start Live Call", "Send", quick suggestion chips) without silent-utterance hacks.
+ * Unlocks both Web Audio (`AudioContext`) and `window.speechSynthesis` synchronously
+ * inside a user gesture ("Start Live Call", "Send", quick suggestion chips, Unmute) so
+ * async AI voice replies are NEVER silently blocked by Chrome/macOS/iOS/Android autoplay rules.
  */
 export function unlockSpeechAudio(): void {
-  ensureUnlockedAudioContext();
+  const ctx = ensureUnlockedAudioContext();
+  if (ctx) {
+    try {
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
+      // Play a 1-sample silent buffer to firmly unlock Web Audio on iOS/Android/Chrome
+      const silentBuf = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignore silent unlock errors
+    }
+  }
+
   if (typeof window === 'undefined' || typeof window.speechSynthesis === 'undefined') return;
 
   ensureVoicesLoaded();
   try {
     window.speechSynthesis.resume();
+    // Speak a 0-volume empty utterance once when idle to unlock async speechSynthesis on Chrome/Safari
+    if (
+      !speechUnlockedOnce &&
+      !window.speechSynthesis.speaking &&
+      !window.speechSynthesis.pending &&
+      typeof SpeechSynthesisUtterance !== 'undefined'
+    ) {
+      speechUnlockedOnce = true;
+      const u = new SpeechSynthesisUtterance('');
+      u.volume = 0;
+      u.rate = 1;
+      window.speechSynthesis.speak(u);
+    }
   } catch (err) {
-    console.error('[PadosiMart] Failed to resume speechSynthesis:', err);
+    console.error('[PadosiMart] Failed to unlock speechSynthesis:', err);
   }
+}
+
+/**
+ * Triggered synchronously inside the user's Unmute tap so mobile browsers (iOS Safari, Android Chrome)
+ * immediately resume AudioContext and speechSynthesis cleanly.
+ */
+export function resumeAudioForMobileUnmute(): void {
+  speechUnlockedOnce = false;
+  unlockSpeechAudio();
 }
 
 if (typeof window !== 'undefined' && !unlockListenerBound) {
@@ -132,6 +178,18 @@ function appLanguageToSpeechLang(lang: AppLanguage = 'hi-Latn'): SpeechLang {
 }
 
 function cleanupActiveNeuralAudio(): void {
+  sharedNeuralNextPlayTime = 0;
+  for (const node of activeNeuralSources) {
+    try {
+      node.onended = null;
+      node.stop();
+      node.disconnect();
+    } catch {
+      // Already stopped
+    }
+  }
+  activeNeuralSources.clear();
+
   if (activeBufferSource) {
     try {
       activeBufferSource.onended = null;
@@ -148,9 +206,15 @@ function cleanupActiveNeuralAudio(): void {
       activeHtmlAudio.onended = null;
       activeHtmlAudio.onerror = null;
       activeHtmlAudio.pause();
-      activeHtmlAudio.src = '';
+      try {
+        activeHtmlAudio.currentTime = 0;
+      } catch {
+        // Ignore seek reset on uninitialized media
+      }
+      activeHtmlAudio.removeAttribute('src');
+      activeHtmlAudio.load();
     } catch {
-      // Ignore pause errors
+      // Ignore pause/reset errors
     }
     activeHtmlAudio = null;
   }
@@ -166,14 +230,29 @@ function cleanupActiveNeuralAudio(): void {
 }
 
 /**
- * Stops all active neural audio (Web Audio / HTML5 Audio) and browser speechSynthesis cleanly.
+ * Single unified audio-kill helper for instant silence on Android, iOS, and desktop:
+ * 1) Cancels `window.speechSynthesis` and clears every pending speech/watchdog/keep-alive timer.
+ * 2) Pauses, resets (`currentTime = 0`), and disconnects any active HTML5 `Audio` or `AudioBufferSourceNode`.
+ * 3) Bumps the generation sequence so any in-flight async TTS fetch aborts before playing.
  */
-export function stopHumanSpeech(): void {
+export function stopAllAudio(): void {
   speechGenerationSeq += 1;
 
   if (activePlaybackFinishTimer !== null) {
     window.clearTimeout(activePlaybackFinishTimer);
     activePlaybackFinishTimer = null;
+  }
+  if (activeSpeechDelayTimer !== null) {
+    window.clearTimeout(activeSpeechDelayTimer);
+    activeSpeechDelayTimer = null;
+  }
+  if (activeSpeechWatchdogTimer !== null) {
+    window.clearTimeout(activeSpeechWatchdogTimer);
+    activeSpeechWatchdogTimer = null;
+  }
+  if (activeSpeechKeepAliveInterval !== null) {
+    window.clearInterval(activeSpeechKeepAliveInterval);
+    activeSpeechKeepAliveInterval = null;
   }
 
   cleanupActiveNeuralAudio();
@@ -182,14 +261,19 @@ export function stopHumanSpeech(): void {
     (window as WindowWithActiveUtterance).__activeUtterance = null;
     if (typeof window.speechSynthesis !== 'undefined') {
       try {
-        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
-          window.speechSynthesis.cancel();
-        }
+        window.speechSynthesis.cancel();
       } catch {
         // Ignore cancel errors
       }
     }
   }
+}
+
+/**
+ * Backwards-compatible alias for `stopAllAudio()`.
+ */
+export function stopHumanSpeech(): void {
+  stopAllAudio();
 }
 
 export function playSoftNotificationBell(): void {
@@ -215,6 +299,44 @@ export function playSoftNotificationBell(): void {
       osc.start(now + idx * 0.14);
       osc.stop(now + idx * 0.14 + 0.45);
     });
+  } catch {
+    // Ignore autoplay restrictions cleanly
+  }
+}
+
+/**
+ * Gentle, warm neighborhood kirana chime for floating Dukandar notification cards
+ * (soft sine double-note with low gain — never a harsh beep).
+ */
+export function playSoftDukandarChime(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const ctx = ensureUnlockedAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime + 0.01;
+    const notes = [
+      { freq: 587.33, offset: 0, dur: 0.28, peak: 0.065 }, // D5 warm tone
+      { freq: 880.0, offset: 0.12, dur: 0.36, peak: 0.075 }, // A5 gentle lift
+    ];
+
+    for (const n of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, now + n.offset);
+
+      gain.gain.setValueAtTime(0.0005, now + n.offset);
+      gain.gain.linearRampToValueAtTime(n.peak, now + n.offset + 0.025);
+      gain.gain.exponentialRampToValueAtTime(0.0005, now + n.offset + n.dur);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + n.offset);
+      osc.stop(now + n.offset + n.dur + 0.02);
+    }
   } catch {
     // Ignore autoplay restrictions cleanly
   }
@@ -354,9 +476,28 @@ export function pcm16Base64ToFloat32(base64: string): Float32Array {
   return float32;
 }
 
+type PersonaVoiceArchetype = 'meera' | 'nayan' | 'vikram';
+
+function getPersonaVoiceArchetype(voiceName?: AssistantVoiceName): PersonaVoiceArchetype {
+  if (voiceName === 'Kore' || voiceName === 'Aoede') return 'meera';
+  if (voiceName === 'Charon' || voiceName === 'Fenrir') return 'vikram';
+  return 'nayan';
+}
+
+function getPersonaSpeechTuning(voiceName?: AssistantVoiceName): { rate: number; pitch: number } {
+  const archetype = getPersonaVoiceArchetype(voiceName);
+  if (archetype === 'meera') {
+    return { rate: 1.0, pitch: 1.05 }; // Warm, smooth female tone
+  }
+  if (archetype === 'vikram') {
+    return { rate: 0.96, pitch: 0.88 }; // Deep, calm, steady anchor-like male tone
+  }
+  return { rate: 1.08, pitch: 1.0 }; // Crisp, energetic, upbeat tone for Nayan
+}
+
 /**
- * Selects the clearest natural voice matching `en-IN`, `en-GB`, or `en-US`
- * (preferring Google / Apple natural voices and matching assistant persona gender).
+ * Selects the clearest natural voice matching `en-IN`, `hi-IN`, `en-GB`, or `en-US`
+ * (preferring Google / Apple natural voices and distinct persona profiles for Meera, Nayan, Vikram).
  * Returns `null` if `getVoices()` is empty so the OS system default plays cleanly.
  */
 function pickBestNaturalVoice(
@@ -369,7 +510,7 @@ function pickBestNaturalVoice(
     return null;
   }
 
-  const prefersFemale = voiceName === 'Kore' || voiceName === 'Aoede';
+  const archetype = getPersonaVoiceArchetype(voiceName);
 
   // If the text is in native Hindi / Bengali / Marathi script, prefer a matching native voice if installed
   if (appLanguage === 'hi-IN' || appLanguage === 'bn-IN' || appLanguage === 'mr-IN') {
@@ -379,7 +520,7 @@ function pickBestNaturalVoice(
       return lang === appLanguage.toLowerCase() || lang.startsWith(`${targetPrefix}-`) || lang === targetPrefix;
     });
     if (nativeMatches.length > 0) {
-      const rankedNative = rankVoices(nativeMatches, prefersFemale);
+      const rankedNative = rankVoices(nativeMatches, archetype);
       if (rankedNative) return rankedNative;
     }
   }
@@ -391,7 +532,7 @@ function pickBestNaturalVoice(
       (v) => (v.lang || '').toLowerCase().replace('_', '-') === locale,
     );
     if (matches.length > 0) {
-      const picked = rankVoices(matches, prefersFemale);
+      const picked = rankVoices(matches, archetype);
       if (picked) return picked;
     }
   }
@@ -400,7 +541,7 @@ function pickBestNaturalVoice(
     (v.lang || '').toLowerCase().replace('_', '-').startsWith('en'),
   );
   if (anyEnglish.length > 0) {
-    return rankVoices(anyEnglish, prefersFemale);
+    return rankVoices(anyEnglish, archetype);
   }
 
   return null;
@@ -408,7 +549,7 @@ function pickBestNaturalVoice(
 
 function rankVoices(
   candidates: SpeechSynthesisVoice[],
-  prefersFemale: boolean,
+  archetype: PersonaVoiceArchetype,
 ): SpeechSynthesisVoice | null {
   if (candidates.length === 0) return null;
 
@@ -416,28 +557,41 @@ function rankVoices(
     const name = v.name || '';
     let score = 0;
 
-    // Prefer high-clarity Google / Apple natural voices over robotic synth voices
-    if (/google/i.test(name)) score += 35;
+    // Prefer reliable local natural voices (macOS Rishi/Veena/Samantha/Lekha, Windows/Android local)
+    // because remote cloud voices often stall silently inside sandboxed iframes
+    if (v.localService) score += 26;
     if (/natural|enhanced|premium|neural/i.test(name)) score += 30;
-    if (/samantha|rishi|veena|daniel|karen|moira|tessa|serena|alex|aaron|ava|allison|nicky|lekha/i.test(name)) {
+    if (/samantha|rishi|veena|lekha|isha|daniel|karen|moira|tessa|serena|alex|aaron|ava|allison|nicky|prabhat|neerja/i.test(name)) {
       score += 28;
     }
-    if (/compact|espeak|festival|whisper|zarvox|trinoids|boing|albert|bad news|bells|bubbles|cellos/i.test(name)) {
-      score -= 80;
+    if (/google/i.test(name)) score += 16;
+    if (/compact|espeak|festival|whisper|zarvox|trinoids|boing|albert|bad news|bells|bubbles|cellos|fred|ralph|kathy|junior|bahh/i.test(name)) {
+      score -= 90;
     }
 
-    if (prefersFemale) {
-      if (/female|veena|samantha|lekha|heera|priya|aditi|tessa|karen|moira|serena|ava|allison|google.*uk.*female|google.*us/i.test(name)) {
-        score += 18;
+    if (archetype === 'meera') {
+      if (/female|veena|neerja|samantha|lekha|isha|heera|priya|aditi|tessa|karen|moira|serena|ava|allison|google.*uk.*female|google.*us/i.test(name)) {
+        score += 24;
+      }
+    } else if (archetype === 'vikram') {
+      // Deeper, steadier anchor-like male voice preference
+      if (/daniel|alex|arthur|prabhat|ravi|male|rishi|google.*uk.*male/i.test(name)) {
+        score += 24;
+      }
+      if (/daniel|alex|arthur|prabhat|ravi/i.test(name)) {
+        score += 8;
       }
     } else {
-      if (/male|rishi|daniel|alex|aaron|prabhat|neel|arthur|google.*uk.*male/i.test(name)) {
-        score += 18;
+      // Nayan: crisp, upbeat, youthful voice preference
+      if (/rishi|aaron|neel|nicky|male|google.*uk.*male|google.*us/i.test(name)) {
+        score += 22;
+      }
+      if (/rishi|aaron|neel/i.test(name)) {
+        score += 8;
       }
     }
 
-    if (v.localService) score += 6;
-    if (v.default) score += 4;
+    if (v.default) score += 6;
     return score;
   };
 
@@ -633,15 +787,32 @@ async function playNeuralAudioBytes(
 
         const src = ctx.createBufferSource();
         src.buffer = decoded;
-        src.connect(ctx.destination);
+        const gainNode = ctx.createGain();
+        const now = ctx.currentTime;
+        const startAt = Math.max(now + 0.02, sharedNeuralNextPlayTime);
+        sharedNeuralNextPlayTime = startAt + decoded.duration;
+
+        // Smooth 8ms fade-in prevents audio clicks/cracks on mobile & laptop speakers
+        gainNode.gain.setValueAtTime(0.001, startAt);
+        gainNode.gain.linearRampToValueAtTime(1.0, startAt + 0.008);
+
+        src.connect(gainNode);
+        gainNode.connect(ctx.destination);
         activeBufferSource = src;
+        activeNeuralSources.add(src);
 
-        src.onended = () => done(true);
+        src.onended = () => {
+          activeNeuralSources.delete(src);
+          done(true);
+        };
 
-        const safetyMs = Math.max(3500, Math.ceil(decoded.duration * 1000) + 1800);
+        const safetyMs = Math.max(
+          3500,
+          Math.ceil((startAt - now + decoded.duration) * 1000) + 1800,
+        );
         activePlaybackFinishTimer = window.setTimeout(() => done(true), safetyMs);
 
-        src.start(0);
+        src.start(startAt);
       });
     } catch {
       cleanupActiveNeuralAudio();
@@ -710,6 +881,25 @@ function playBrowserSpeechFallback(
   return new Promise<{ played: boolean; engine: 'gemini-tts' | 'speech-synthesis'; error?: string }>(
     (resolve) => {
       let settled = false;
+      const clearBrowserTimers = () => {
+        if (activePlaybackFinishTimer !== null) {
+          window.clearTimeout(activePlaybackFinishTimer);
+          activePlaybackFinishTimer = null;
+        }
+        if (activeSpeechDelayTimer !== null) {
+          window.clearTimeout(activeSpeechDelayTimer);
+          activeSpeechDelayTimer = null;
+        }
+        if (activeSpeechWatchdogTimer !== null) {
+          window.clearTimeout(activeSpeechWatchdogTimer);
+          activeSpeechWatchdogTimer = null;
+        }
+        if (activeSpeechKeepAliveInterval !== null) {
+          window.clearInterval(activeSpeechKeepAliveInterval);
+          activeSpeechKeepAliveInterval = null;
+        }
+      };
+
       const finishOnce = (
         played: boolean,
         utteranceRef?: SpeechSynthesisUtterance,
@@ -717,10 +907,7 @@ function playBrowserSpeechFallback(
       ) => {
         if (settled) return;
         settled = true;
-        if (activePlaybackFinishTimer !== null) {
-          window.clearTimeout(activePlaybackFinishTimer);
-          activePlaybackFinishTimer = null;
-        }
+        clearBrowserTimers();
         const win = window as WindowWithActiveUtterance;
         if (!utteranceRef || win.__activeUtterance === utteranceRef) {
           win.__activeUtterance = null;
@@ -729,54 +916,136 @@ function playBrowserSpeechFallback(
         resolve({ played, engine: 'speech-synthesis', error: errorMsg });
       };
 
-      try {
-        const utterance = new SpeechSynthesisUtterance(cleanedText);
-        utterance.volume = 1;
-        utterance.rate = 1.0;
-        utterance.pitch = 1.0;
-        utterance.lang = 'en-IN';
-
-        const chosenVoice = pickBestNaturalVoice(appLanguage, voiceName);
-        if (chosenVoice) {
-          utterance.voice = chosenVoice;
-          if (appLanguage === 'hi-IN' || appLanguage === 'bn-IN' || appLanguage === 'mr-IN') {
-            utterance.lang = chosenVoice.lang || appLanguage;
-          }
-        }
-
-        (window as WindowWithActiveUtterance).__activeUtterance = utterance;
-
-        utterance.onend = () => {
-          finishOnce(true, utterance);
-        };
-
-        utterance.onerror = (event) => {
-          if (event.error !== 'canceled' && event.error !== 'interrupted') {
-            console.error('[PadosiMart] window.speechSynthesis error:', event.error, event);
-          }
-          finishOnce(false, utterance, event.error);
-        };
-
-        const safetyMs = Math.min(26000, Math.max(6000, cleanedText.length * 125));
-        activePlaybackFinishTimer = window.setTimeout(() => {
-          finishOnce(true, utterance);
-        }, safetyMs);
-
-        if (speechGenerationSeq !== currentSeq) {
-          finishOnce(false, utterance);
+      const speakAttempt = (useSystemDefaultVoice: boolean) => {
+        if (settled || speechGenerationSeq !== currentSeq) {
+          finishOnce(false);
           return;
         }
 
-        if (window.speechSynthesis.speaking || window.speechSynthesis.pending) {
-          window.speechSynthesis.cancel();
+        try {
+          const utterance = new SpeechSynthesisUtterance(cleanedText);
+          const tuning = getPersonaSpeechTuning(voiceName);
+          utterance.volume = 1;
+          utterance.rate = tuning.rate;
+          utterance.pitch = tuning.pitch;
+
+          if (!useSystemDefaultVoice) {
+            const chosenVoice = pickBestNaturalVoice(appLanguage, voiceName);
+            if (chosenVoice) {
+              utterance.voice = chosenVoice;
+              utterance.lang = chosenVoice.lang || 'en-IN';
+            } else {
+              utterance.lang =
+                appLanguage === 'hi-IN' || appLanguage === 'bn-IN' || appLanguage === 'mr-IN'
+                  ? appLanguage
+                  : 'en-IN';
+            }
+          } else {
+            // System default voice fallback (leave utterance.voice unset so OS default always speaks)
+            utterance.lang =
+              appLanguage === 'hi-IN' || appLanguage === 'bn-IN' || appLanguage === 'mr-IN'
+                ? appLanguage
+                : 'en-IN';
+          }
+
+          (window as WindowWithActiveUtterance).__activeUtterance = utterance;
+          let started = false;
+
+          utterance.onstart = () => {
+            started = true;
+            if (activeSpeechWatchdogTimer !== null) {
+              window.clearTimeout(activeSpeechWatchdogTimer);
+              activeSpeechWatchdogTimer = null;
+            }
+            // Chrome long-speech bug keep-alive: resume every 4s while speaking
+            if (activeSpeechKeepAliveInterval !== null) {
+              window.clearInterval(activeSpeechKeepAliveInterval);
+            }
+            activeSpeechKeepAliveInterval = window.setInterval(() => {
+              if (!settled && window.speechSynthesis.speaking) {
+                try {
+                  window.speechSynthesis.resume();
+                } catch {
+                  // Ignore
+                }
+              }
+            }, 4000);
+          };
+
+          utterance.onend = () => {
+            finishOnce(true, utterance);
+          };
+
+          utterance.onerror = (event) => {
+            if (event.error !== 'canceled' && event.error !== 'interrupted') {
+              console.error('[PadosiMart] window.speechSynthesis error:', event.error, event);
+            }
+            // If chosen voice errored before starting, retry once with OS system default voice
+            if (!useSystemDefaultVoice && !started && event.error !== 'canceled') {
+              speakAttempt(true);
+              return;
+            }
+            finishOnce(false, utterance, event.error);
+          };
+
+          const safetyMs = Math.min(26000, Math.max(6500, cleanedText.length * 130));
+          if (activePlaybackFinishTimer !== null) {
+            window.clearTimeout(activePlaybackFinishTimer);
+          }
+          activePlaybackFinishTimer = window.setTimeout(() => {
+            finishOnce(true, utterance);
+          }, safetyMs);
+
+          const launchSpeak = () => {
+            if (settled || speechGenerationSeq !== currentSeq) {
+              finishOnce(false, utterance);
+              return;
+            }
+            try {
+              window.speechSynthesis.resume();
+              window.speechSynthesis.speak(utterance);
+
+              // Watchdog: if remote/selected voice stalls silently for 1.1s without firing onstart,
+              // automatically retry ONCE with the OS default voice so audio is NEVER silent!
+              if (!useSystemDefaultVoice) {
+                activeSpeechWatchdogTimer = window.setTimeout(() => {
+                  activeSpeechWatchdogTimer = null;
+                  if (!settled && !started && speechGenerationSeq === currentSeq) {
+                    console.warn(
+                      '[PadosiMart] Selected voice stalled before start; retrying with system default voice.',
+                    );
+                    speakAttempt(true);
+                  }
+                }, 1100);
+              }
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : 'speechSynthesis speak failed';
+              console.error('[PadosiMart] speechSynthesis speak error:', err);
+              finishOnce(false, utterance, msg);
+            }
+          };
+
+          // Zero artificial delay when speechSynthesis is idle; only apply 60ms Chrome guard after an active cancel()
+          const hadActiveSpeech =
+            window.speechSynthesis.speaking || window.speechSynthesis.pending;
+          if (hadActiveSpeech) {
+            window.speechSynthesis.cancel();
+            window.speechSynthesis.resume();
+            activeSpeechDelayTimer = window.setTimeout(() => {
+              activeSpeechDelayTimer = null;
+              launchSpeak();
+            }, 60);
+          } else {
+            launchSpeak();
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'speechSynthesis failed';
+          console.error('[PadosiMart] speechSynthesis setup error:', err);
+          finishOnce(false, undefined, msg);
         }
-        window.speechSynthesis.resume();
-        window.speechSynthesis.speak(utterance);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : 'speechSynthesis failed';
-        console.error('[PadosiMart] speechSynthesis speak error:', err);
-        finishOnce(false, undefined, msg);
-      }
+      };
+
+      speakAttempt(false);
     },
   );
 }
@@ -798,6 +1067,7 @@ export async function playHumanSpeech(
     lang?: SpeechLang;
     appLanguage?: AppLanguage;
     onComplete?: () => void;
+    onEngineStart?: (engine: 'gemini-tts' | 'speech-synthesis') => void;
     preferBrowserFast?: boolean;
     preferPreviewTts?: boolean;
   },
@@ -835,6 +1105,8 @@ export async function playHumanSpeech(
         return { played: false, engine: 'gemini-tts' };
       }
 
+      options?.onEngineStart?.('gemini-tts');
+
       const playedNeural = await playNeuralAudioBytes(
         tts.audioBase64,
         tts.mimeType,
@@ -860,7 +1132,9 @@ export async function playHumanSpeech(
     return { played: false, engine: 'speech-synthesis' };
   }
 
-  // Resilient Fallback: Browser SpeechSynthesis so the assistant is never silent
+  options?.onEngineStart?.('speech-synthesis');
+
+  // Resilient Fallback: Browser SpeechSynthesis ONLY if offline or Gemini TTS completely failed
   return playBrowserSpeechFallback(
     cleanedText,
     appLanguage,

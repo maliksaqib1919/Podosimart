@@ -26,6 +26,7 @@ import { useStore } from '../context/StoreContext';
 import { DEFAULT_NEIGHBORHOOD_CENTER, offsetLatLng } from '../data/seed';
 import type { Order, OrderStepStatus } from '../types';
 import { sendDeliveryPartnerChatWithAI } from '../utils/aiClient';
+import { buildDukandarNotification } from '../utils/dukandarNotifications';
 
 interface LiveOrderTrackingScreenProps {
   orderId: string;
@@ -243,6 +244,7 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
     submitOrderFeedback,
     setActiveTab,
     showToast,
+    showDukandarToast,
   } = useStore();
   const { language } = useLanguage();
 
@@ -331,20 +333,27 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [orderId]);
 
-  // Seed friendly initial greeting from delivery partner whenever order changes
+  // Seed warm humanized initial greeting from the kirana dukandar / delivery partner whenever order changes
   useEffect(() => {
     if (!order) return;
+    const receivedNotice = buildDukandarNotification({
+      stage: 'placed',
+      storeName,
+      partnerName,
+      items: allOrderItems,
+      language,
+    });
     setMessages([
       {
         id: `welcome-${order.id}`,
         sender: 'partner',
-        text: `Namaste ji! I'm ${partnerName} from ${storeName}. Your ${itemsSummary} is confirmed — I'll bring it straight to your doorstep with ₹0 delivery fee.`,
+        text: receivedNotice.chatMessage,
         timeLabel: formatTimeNow(),
       },
     ]);
     setUnreadCount(0);
     lastSyncedStageRef.current = initialAlreadyDelivered ? 'delivered' : null;
-  }, [order?.id, partnerName, storeName, itemsSummary, initialAlreadyDelivered]);
+  }, [order?.id, partnerName, storeName, allOrderItems, language, initialAlreadyDelivered]);
 
   // Auto-scroll chat feed
   useEffect(() => {
@@ -574,7 +583,7 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
     remainingLine.setLatLngs(remainingTrail);
   }, [routeCoords, riderTravelFraction]);
 
-  // Sync live stage transitions back into StoreContext so Merchant Dashboard stays in sync
+  // Sync live stage transitions back into StoreContext + fire humanized Dukandar floating toast cards & partner chat updates
   useEffect(() => {
     if (!order || order.isCancelled) return;
     const targetStatus = activeStage.key;
@@ -587,8 +596,40 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
       }
     }
 
-    // Proactive delivery partner milestone update in chat when departing & arriving
-    if (targetStatus === 'walking') {
+    const notice = buildDukandarNotification({
+      stage: targetStatus,
+      storeName,
+      partnerName,
+      items: allOrderItems,
+      language,
+      etaMinutes: baseEtaMinutes,
+    });
+
+    // Show sleek floating Dukandar notification toast with store avatar + gentle soft chime
+    showDukandarToast({
+      storeName: notice.storeName,
+      message: notice.message,
+      stageTag: notice.stageTag,
+      storeAvatarSrc: primaryStore?.imageSrc,
+      tone: notice.tone,
+    });
+
+    // Proactive localized milestone messages synced cleanly into Delivery Partner Chat
+    if (targetStatus === 'accepted') {
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === `packed-${order.id}-${simRunKey}`)) return prev;
+        return [
+          ...prev,
+          {
+            id: `packed-${order.id}-${simRunKey}`,
+            sender: 'partner',
+            text: notice.chatMessage,
+            timeLabel: formatTimeNow(),
+          },
+        ];
+      });
+      if (!chatOpenRef.current) setUnreadCount((c) => c + 1);
+    } else if (targetStatus === 'walking') {
       setMessages((prev) => {
         if (prev.some((m) => m.id === `depart-${order.id}-${simRunKey}`)) return prev;
         return [
@@ -596,7 +637,7 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
           {
             id: `depart-${order.id}-${simRunKey}`,
             sender: 'partner',
-            text: `Just picked up your bag from ${storeName} and I'm on the way! About ${routeTotalMeters}m to go.`,
+            text: notice.chatMessage,
             timeLabel: formatTimeNow(),
           },
         ];
@@ -610,7 +651,7 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
           {
             id: `arrived-${order.id}-${simRunKey}`,
             sender: 'partner',
-            text: `I have arrived at ${order.customerAddress} with your ${itemsSummary}. Thank you for supporting ${storeName}!`,
+            text: notice.chatMessage,
             timeLabel: formatTimeNow(),
           },
         ];
@@ -620,9 +661,13 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
   }, [
     activeStage.key,
     advanceSplitStatus,
-    itemsSummary,
+    allOrderItems,
+    baseEtaMinutes,
+    language,
     order,
-    routeTotalMeters,
+    partnerName,
+    primaryStore?.imageSrc,
+    showDukandarToast,
     simRunKey,
     storeName,
   ]);

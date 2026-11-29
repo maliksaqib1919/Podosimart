@@ -53,6 +53,9 @@ function resolveClientFallbackApiKey(): string {
 }
 
 let cachedClientAI: { key: string; instance: GoogleGenAI } | null = null;
+const clientUnavailableModels = new Set<string>();
+const clientModelCooldownUntil = new Map<string, number>();
+const CLIENT_MODEL_COOLDOWN_MS = 5 * 60 * 1000;
 
 function getClientGemini(): GoogleGenAI | null {
   const apiKey = resolveClientFallbackApiKey();
@@ -63,6 +66,48 @@ function getClientGemini(): GoogleGenAI | null {
   const instance = new GoogleGenAI({ apiKey });
   cachedClientAI = { key: apiKey, instance };
   return instance;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 4000,
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs = 4000, label = 'AI call'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
+function recordClientModelFailure(model: string, err: unknown): void {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/\b404\b|not_found|is not found|not supported/i.test(msg)) {
+    clientUnavailableModels.add(model);
+  } else if (/\b429\b|resource_exhausted|quota|rate[- ]?limit/i.test(msg)) {
+    clientModelCooldownUntil.set(model, Date.now() + CLIENT_MODEL_COOLDOWN_MS);
+  }
 }
 
 function wrapPcm16Base64AsWavBrowser(base64Pcm: string, sampleRate = 24000): string {
@@ -417,6 +462,12 @@ export function sanitizeTextForSpeech(raw: string): string {
     .trim();
 }
 
+let clientTtsQuotaCooldownUntil = 0;
+
+function isQuotaErrorText(msg: string): boolean {
+  return /\b429\b|resource_exhausted|quota|rate[- ]?limit/i.test(msg);
+}
+
 export async function synthesizeHumanSpeech(
   text: string,
   voiceName: 'Kore' | 'Aoede' | 'Puck' | 'Zephyr' | 'Charon' | 'Fenrir' = 'Puck',
@@ -429,13 +480,28 @@ export async function synthesizeHumanSpeech(
     throw new Error('No speakable text provided');
   }
 
+  // Only skip neural TTS immediately if browser is explicitly 100% offline
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Offline mode active');
+  }
+
+  if (Date.now() < clientTtsQuotaCooldownUntil) {
+    throw new Error('Gemini TTS quota cooldown active');
+  }
+
   let lastError: Error = new Error('Server TTS failed');
+  let hitQuota = false;
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    // Generous 12s timeout so natural neural voice synthesis never prematurely drops to robotic TTS
+    const timeoutId =
+      controller !== null ? window.setTimeout(() => controller.abort(), 12000) : null;
     try {
       const res = await fetch('/api/ai/tts', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller?.signal,
         body: JSON.stringify({
           text: cleanText,
           voiceName,
@@ -451,6 +517,7 @@ export async function synthesizeHumanSpeech(
         voiceName?: string;
         model?: string;
         error?: string;
+        quotaExceeded?: boolean;
       };
 
       if (res.ok && data.audioBase64) {
@@ -458,50 +525,72 @@ export async function synthesizeHumanSpeech(
           audioBase64: data.audioBase64,
           mimeType: data.mimeType ?? 'audio/wav',
           voiceName: data.voiceName ?? voiceName,
-          model: data.model ?? 'gemini-3.8-flash-lite-tts',
+          model: data.model ?? 'gemini-2.5-flash-preview-tts',
         };
       }
 
-      lastError = new Error(data.error || `Server TTS failed (HTTP ${res.status})`);
-      // Do not retry permanent 4xx errors (e.g., 400 bad request)
-      if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+      const errText = data.error || `Server TTS failed (HTTP ${res.status})`;
+      lastError = new Error(errText);
+
+      if (res.status === 429 || data.quotaExceeded || isQuotaErrorText(errText)) {
+        hitQuota = true;
+        clientTtsQuotaCooldownUntil = Date.now() + 60 * 1000;
+        break;
+      }
+
+      if (res.status >= 400 && res.status < 500) {
         break;
       }
     } catch (err) {
       lastError = err instanceof Error ? err : new Error('Network error calling /api/ai/tts');
+      if (lastError.name === 'AbortError') {
+        break;
+      }
+    } finally {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+      }
     }
 
     if (attempt === 0) {
-      await new Promise((r) => setTimeout(r, 280));
+      await new Promise((r) => setTimeout(r, 350));
     }
   }
 
-  // Client-side Gemini Neural TTS fallback (keeps real human voice active on static Vercel deployments)
+  if (hitQuota) {
+    throw lastError;
+  }
+
+  // Client-side Gemini Neural TTS fallback (`gemini-2.5-flash-preview-tts` primary, `gemini-3.8-flash-lite-tts` backup)
   const clientAi = getClientGemini();
   if (clientAi) {
     const ttsModels = preferPreviewTts
-      ? ['gemini-3.8-flash-lite-tts', 'gemini-2.5-flash-preview-tts']
-      : ['gemini-2.5-flash-preview-tts', 'gemini-3.8-flash-lite-tts'];
+      ? ['gemini-2.5-flash-preview-tts', 'gemini-3.8-flash-lite-tts']
+      : ['gemini-3.8-flash-lite-tts', 'gemini-2.5-flash-preview-tts'];
     const styleDirective =
       style ||
       'Speak as a warm, genuine, natural neighborhood Indian helper with crisp pacing, expressive human intonation, and natural pauses.';
 
     for (const model of ttsModels) {
       try {
-        const response = await clientAi.models.generateContent({
-          model,
-          contents: [{ parts: [{ text: `${styleDirective}\n\nSay naturally: ${cleanText}` }] }],
-          config: {
-            responseModalities: ['AUDIO'],
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: {
-                  voiceName,
+        const response = await withTimeout(
+          clientAi.models.generateContent({
+            model,
+            contents: [{ parts: [{ text: `${styleDirective}\n\nSay naturally: ${cleanText}` }] }],
+            config: {
+              responseModalities: ['AUDIO'],
+              speechConfig: {
+                voiceConfig: {
+                  prebuiltVoiceConfig: {
+                    voiceName,
+                  },
                 },
               },
             },
-          },
-        });
+          }),
+          12000,
+          `Client TTS (${model})`,
+        );
 
         const parts = (response.candidates ?? []).flatMap((c) => c.content?.parts ?? []);
         const audioPart = parts.find((p) => Boolean(p.inlineData?.data));
@@ -528,6 +617,10 @@ export async function synthesizeHumanSpeech(
       } catch (clientErr) {
         lastError =
           clientErr instanceof Error ? clientErr : new Error(`Client TTS (${model}) failed`);
+        if (isQuotaErrorText(lastError.message)) {
+          clientTtsQuotaCooldownUntil = Date.now() + 60 * 1000;
+          break;
+        }
       }
     }
   }
@@ -760,7 +853,35 @@ export interface AssistantTurnResult {
   isOrderConfirmation: boolean;
   engine: 'gemini' | 'local';
   model?: string;
-  diagnosticError?: string;
+}
+
+function detectEffectiveLanguage(text: string, fallbackLang: AppLanguage): AppLanguage {
+  if (/[\u0980-\u09FF]/.test(text)) return 'bn-IN';
+  if (/[\u0900-\u097F]/.test(text)) {
+    if (/(?:आहे|पाहिजे|करा|घ्या|सांगा|तुम्ही|मला|तांदूळ|चहा|मीठ)/.test(text)) {
+      return 'mr-IN';
+    }
+    return fallbackLang === 'mr-IN' ? 'mr-IN' : 'hi-IN';
+  }
+  return fallbackLang;
+}
+
+function getPersonaLeadPhrase(personaName: string, language: AppLanguage): string {
+  const isMeera = personaName === 'Meera';
+  const isVikram = personaName === 'Vikram';
+  switch (language) {
+    case 'en-IN':
+      return isMeera ? 'Of course!' : isVikram ? 'Certainly!' : 'Done!';
+    case 'hi-IN':
+      return isMeera ? 'जी बिल्कुल!' : isVikram ? 'ज़रूर जी!' : 'हाँ जी, डन!';
+    case 'bn-IN':
+      return isMeera ? 'হ্যাঁ নিশ্চয়ই!' : isVikram ? 'অবশ্যই!' : 'একদম, হয়ে গেছে!';
+    case 'mr-IN':
+      return isMeera ? 'हो नक्कीच!' : isVikram ? 'अगदी नक्की!' : 'झाले जी!';
+    case 'hi-Latn':
+    default:
+      return isMeera ? 'Ji bilkul!' : isVikram ? 'Zaroor ji!' : 'Haan ji, done!';
+  }
 }
 
 function buildLocalAssistantReply(
@@ -772,7 +893,10 @@ function buildLocalAssistantReply(
   cartTotal = 0,
   lastAssistantAskedConfirm = false,
 ): AssistantTurnResult {
+  const effectiveLang = detectEffectiveLanguage(text, language);
+  const lead = getPersonaLeadPhrase(personaName, effectiveLang);
   const parsed = parseHinglishCartLocal(text);
+  const lower = text.toLowerCase();
   const wantsCheckout =
     isCheckoutIntentPhrase(text) ||
     (lastAssistantAskedConfirm && cartCount > 0 && isSimpleAffirmativePhrase(text));
@@ -798,15 +922,15 @@ function buildLocalAssistantReply(
     const totalPhraseMr = effectiveTotal > 0 ? `, एकूण ₹${effectiveTotal} झाले आहे` : '';
 
     const replyByLang: Record<AppLanguage, string> = {
-      'en-IN': `Done! Added ${itemSummary} to your cart${totalPhraseEn}. Should I confirm the order now?`,
-      'hi-Latn': `Haan ji, bilkul! ${itemSummary} add kar diya${totalPhraseHiLatn}. Kya main order confirm kar doon?`,
-      'hi-IN': `हाँ जी, बिल्कुल! ${itemSummary} कार्ट में जोड़ दिया${totalPhraseHi}। क्या मैं ऑर्डर कन्फर्म कर दूँ?`,
-      'bn-IN': `হ্যাঁ নিশ্চয়ই! ${itemSummary} কার্টে যোগ করে দিয়েছি${totalPhraseBn}। অর্ডারটা কি কনফার্ম করে দেব?`,
-      'mr-IN': `हो नक्कीच! ${itemSummary} कार्टमध्ये जोडले आहे${totalPhraseMr}. मी ऑर्डर कन्फर्म करू का?`,
+      'en-IN': `${lead} Added ${itemSummary} to your cart${totalPhraseEn}. Should I confirm the order now?`,
+      'hi-Latn': `${lead} ${itemSummary} add kar diya${totalPhraseHiLatn}. Kya main order confirm kar doon?`,
+      'hi-IN': `${lead} ${itemSummary} कार्ट में जोड़ दिया${totalPhraseHi}। क्या मैं ऑर्डर कन्फर्म कर दूँ?`,
+      'bn-IN': `${lead} ${itemSummary} কার্টে যোগ করে দিয়েছি${totalPhraseBn}। অর্ডারটা কি কনফার্ম করে দেব?`,
+      'mr-IN': `${lead} ${itemSummary} कार्टमध्ये जोडले आहे${totalPhraseMr}. मी ऑर्डर कन्फर्म करू का?`,
     };
 
     return {
-      reply: replyByLang[language],
+      reply: replyByLang[effectiveLang],
       items: parsed.items,
       removeItems: [],
       isOrderConfirmation: wantsCheckout,
@@ -816,17 +940,50 @@ function buildLocalAssistantReply(
 
   if (wantsCheckout && cartCount > 0) {
     const verifyPromptByLang: Record<AppLanguage, string> = {
-      'en-IN': 'Done! Repeating your full bill now — please speak or tap your 4-digit Voice PIN to place the order.',
-      'hi-Latn': 'Ji bilkul! Abhi aapka poora bill repeat karta hoon — order place karne ke liye apna 4-digit Voice PIN boliye ya dabayein.',
-      'hi-IN': 'जी बिल्कुल! अभी आपका पूरा बिल दोहराता हूँ — ऑर्डर प्लेस करने के लिए अपना 4-अंकों का वॉइस पिन बोलिए या दबाइए।',
-      'bn-IN': 'নিশ্চয়ই! এখনই আপনার পুরো বিল পড়ে শোনাচ্ছি — অর্ডার প্লেস করতে আপনার ৪-সংখ্যার ভয়েস পিন বলুন।',
-      'mr-IN': 'नक्कीच! आत्ताच तुमचे पूर्ण बिल सांगतो — ऑर्डर प्लेस करण्यासाठी तुमचा ४-अंकी व्हॉइस पिन बोला.',
+      'en-IN': `${lead} Repeating your bill now — please speak or tap your 4-digit Voice PIN to place the order.`,
+      'hi-Latn': `${lead} Abhi aapka poora bill repeat kar raha hoon — order place karne ke liye apna 4-digit Voice PIN boliye ya dabayein.`,
+      'hi-IN': `${lead} अभी आपका पूरा बिल दोहरा रहा हूँ — ऑर्डर प्लेस करने के लिए अपना 4-अंकों का वॉइस पिन बोलिए या दबाइए।`,
+      'bn-IN': `${lead} এখনই আপনার পুরো বিল পড়ে শোনাচ্ছি — অর্ডার প্লেস করতে আপনার ৪-সংখ্যার ভয়েস পিন বলুন।`,
+      'mr-IN': `${lead} आत्ताच तुमचे पूर्ण बिल सांगतो — ऑर्डर प्लेस करण्यासाठी तुमचा ४-अंकी व्हॉइस पिन बोला.`,
     };
     return {
-      reply: verifyPromptByLang[language],
+      reply: verifyPromptByLang[effectiveLang],
       items: [],
       removeItems: [],
       isOrderConfirmation: true,
+      engine: 'local',
+    };
+  }
+
+  // Handle common bill / delivery / fee questions warmly in the active persona's voice
+  if (/(?:bill|total|kitna|price|amount|rupay|delivery|time|charge|fee|free)/i.test(lower)) {
+    const infoReplyByLang: Record<AppLanguage, string> = {
+      'en-IN':
+        cartCount > 0
+          ? `${lead} Your cart has ${cartCount} items totalling ₹${cartTotal} with ₹0 free 10-minute delivery. Ready to confirm?`
+          : `${lead} Delivery is completely free within 500m in 10 minutes — just tell me what groceries to add!`,
+      'hi-Latn':
+        cartCount > 0
+          ? `${lead} Aapke cart mein ${cartCount} items hain, total ₹${cartTotal} hai aur 500m delivery bilkul free hai. Confirm kar doon?`
+          : `${lead} 500m ke andar 10 minute mein bilkul free delivery hai — bataiye kya add karoon?`,
+      'hi-IN':
+        cartCount > 0
+          ? `${lead} आपके कार्ट में ${cartCount} आइटम हैं, कुल ₹${cartTotal} है और डिलीवरी बिल्कुल फ्री है। कन्फर्म कर दूँ?`
+          : `${lead} 500 मीटर में 10 मिनट में बिल्कुल फ्री डिलीवरी है — बताइए क्या जोड़ूँ?`,
+      'bn-IN':
+        cartCount > 0
+          ? `${lead} আপনার কার্টে ${cartCount}টি আইটেম, মোট ₹${cartTotal}, আর ডেলিভারি একদম ফ্রি। কনফার্ম করে দেব?`
+          : `${lead} ৫০০ মিটারের মধ্যে ১০ মিনিটে একদম ফ্রি ডেলিভারি — কী যোগ করব বলুন?`,
+      'mr-IN':
+        cartCount > 0
+          ? `${lead} तुमच्या कार्टमध्ये ${cartCount} वस्तू आहेत, एकूण ₹${cartTotal} आणि डिलिव्हरी मोफत आहे. कन्फर्म करू का?`
+          : `${lead} ५०० मीटरमध्ये १० मिनिटांत मोफत डिलिव्हरी आहे — काय जोडू सांगा?`,
+    };
+    return {
+      reply: infoReplyByLang[effectiveLang],
+      items: [],
+      removeItems: [],
+      isOrderConfirmation: false,
       engine: 'local',
     };
   }
@@ -836,27 +993,27 @@ function buildLocalAssistantReply(
     const followUpByLang: Record<AppLanguage, string> = {
       'en-IN':
         cartCount > 0
-          ? `Got it! You have ${cartCount} items in your cart${cartTotal > 0 ? ` (₹${cartTotal})` : ''}. Want to add anything else, or should I confirm the order?`
-          : 'Got it! Just name any grocery item like Amul milk, bread, atta, or eggs and I will add it right away.',
+          ? `${lead} You have ${cartCount} items in your cart${cartTotal > 0 ? ` (₹${cartTotal})` : ''}. Add anything else, or should I confirm the order?`
+          : `${lead} Just name any grocery item like Amul milk, bread, atta, or eggs and I will add it right away.`,
       'hi-Latn':
         cartCount > 0
-          ? `Haan ji! Cart mein ${cartCount} items hain${cartTotal > 0 ? ` (₹${cartTotal})` : ''}. Aur kuch add karna hai, ya order confirm kar doon?`
-          : 'Haan ji! Bas item ka naam boliye jaise Amul milk, bread, atta ya eggs, main turant add kar doonga.',
+          ? `${lead} Cart mein ${cartCount} items hain${cartTotal > 0 ? ` (₹${cartTotal})` : ''}. Aur kuch add karna hai, ya order confirm kar doon?`
+          : `${lead} Bas item ka naam boliye jaise Amul doodh, bread, atta ya eggs, main turant add kar doonga.`,
       'hi-IN':
         cartCount > 0
-          ? `हाँ जी! कार्ट में ${cartCount} आइटम हैं${cartTotal > 0 ? ` (₹${cartTotal})` : ''}। और कुछ जोड़ना है, या ऑर्डर कन्फर्म कर दूँ?`
-          : 'हाँ जी! बस सामान का नाम बोलिए जैसे अमूल दूध, ब्रेड, आटा या अंडे, मैं तुरंत जोड़ दूँगा।',
+          ? `${lead} कार्ट में ${cartCount} आइटम हैं${cartTotal > 0 ? ` (₹${cartTotal})` : ''}। और कुछ जोड़ना है, या ऑर्डर कन्फर्म कर दूँ?`
+          : `${lead} बस सामान का नाम बोलिए जैसे अमूल दूध, ब्रेड, आटा या अंडे, मैं तुरंत जोड़ दूँगा।`,
       'bn-IN':
         cartCount > 0
-          ? `হ্যাঁ! কার্টে ${cartCount}টি আইটেম আছে${cartTotal > 0 ? ` (₹${cartTotal})` : ''}। আর কিছু যোগ করব, নাকি অর্ডার কনফার্ম করে দেব?`
-          : 'হ্যাঁ! শুধু পণ্যের নাম বলুন যেমন আমুল দুধ, পাউরুটি, আটা বা ডিম, আমি এখনই যোগ করে দিচ্ছি।',
+          ? `${lead} কার্টে ${cartCount}টি আইটেম আছে${cartTotal > 0 ? ` (₹${cartTotal})` : ''}। আর কিছু যোগ করব, নাকি অর্ডার কনফার্ম করে দেব?`
+          : `${lead} শুধু পণ্যের নাম বলুন যেমন আমুল দুধ, পাউরুটি, আটা বা ডিম, আমি এখনই যোগ করে দিচ্ছি।`,
       'mr-IN':
         cartCount > 0
-          ? `हो! कार्टमध्ये ${cartCount} वस्तू आहेत${cartTotal > 0 ? ` (₹${cartTotal})` : ''}. अजून काही जोडायचे का, की ऑर्डर कन्फर्म करू?`
-          : 'हो! फक्त वस्तूचे नाव सांगा जसे अमूल दूध, ब्रेड, आटा किंवा अंडी, मी लगेच कार्टमध्ये जोडतो.',
+          ? `${lead} कार्टमध्ये ${cartCount} वस्तू आहेत${cartTotal > 0 ? ` (₹${cartTotal})` : ''}. अजून काही जोडायचे का, की ऑर्डर कन्फर्म करू?`
+          : `${lead} फक्त वस्तूचे नाव सांगा जसे अमूल दूध, ब्रेड, आटा किंवा अंडी, मी लगेच कार्टमध्ये जोडतो.`,
     };
     return {
-      reply: followUpByLang[language],
+      reply: followUpByLang[effectiveLang],
       items: [],
       removeItems: [],
       isOrderConfirmation: false,
@@ -873,7 +1030,7 @@ function buildLocalAssistantReply(
   };
 
   return {
-    reply: fallbackByLang[language],
+    reply: fallbackByLang[effectiveLang],
     items: [],
     removeItems: [],
     isOrderConfirmation: false,
@@ -912,29 +1069,32 @@ export async function sendAssistantTurnWithAI(
   }
 
   const validIds = new Set(PRODUCTS.map((p) => p.id));
-  let lastErr: unknown = null;
 
-  // 1. Primary path: server-side `/api/ai/assistant-turn`
+  // Tier 2 (Primary API): Server-side `/api/ai/assistant-turn` (`gemini-2.5-flash` -> `gemini-2.5-flash-lite` -> `gemini-3.1-flash-lite`) with strict 4s timeout
   try {
-    const res = await fetch('/api/ai/assistant-turn', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: payload.text,
-        role: payload.role,
-        personaName: payload.personaName,
-        language: payload.language,
-        cartSummary: payload.cartSummary,
-        cartCount: payload.cartCount,
-        history: history.slice(-14),
-        catalog: PRODUCTS.map((p) => ({
-          id: p.id,
-          name: `${p.name} ${p.packSize}`,
-          price: p.price,
-          aliases: p.aliases,
-        })),
-      }),
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/assistant-turn',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: payload.text,
+          role: payload.role,
+          personaName: payload.personaName,
+          language: payload.language,
+          cartSummary: payload.cartSummary,
+          cartCount: payload.cartCount,
+          history: history.slice(-6),
+          catalog: PRODUCTS.map((p) => ({
+            id: p.id,
+            name: `${p.name} ${p.packSize}`,
+            price: p.price,
+            aliases: p.aliases.slice(0, 4),
+          })),
+        }),
+      },
+      4000,
+    );
 
     const parsed = (await res.json().catch(() => ({}))) as {
       reply?: string;
@@ -974,138 +1134,146 @@ export async function sendAssistantTurnWithAI(
       model: parsed.model ?? 'gemini-2.5-flash',
     };
   } catch (serverErr) {
-    lastErr = serverErr;
-    console.error('[PadosiMart Voice AI] Server assistant turn failed:', serverErr);
+    console.warn(
+      '[PadosiMart Voice AI] Primary API auto-switching to fallback chain:',
+      serverErr instanceof Error ? serverErr.message : serverErr,
+    );
   }
 
-  // 2. Fallback path for static Vercel deployments: direct client-side `@google/genai`
+  // Tier 2 & Tier 3 Client-side Fallback (Vercel / direct backup): `gemini-2.5-flash` -> `gemini-2.5-flash-lite` -> `gemini-3.1-flash-lite` (strict 4s timeout each)
   const clientAi = getClientGemini();
   if (clientAi) {
-    try {
-      const compactCatalog = PRODUCTS.map(
-        (p) => `${p.id}: ${p.name} ${p.packSize} (₹${p.price}) [${p.aliases.slice(0, 5).join(', ')}]`,
-      ).join('\n');
+    const compactCatalog = PRODUCTS.map(
+      (p) => `${p.id}|${p.name} ${p.packSize}|Rs${p.price}|${p.aliases.slice(0, 4).join(',')}`,
+    ).join('\n');
 
-      const systemInstruction =
-        `You are ${payload.personaName}, a warm, ultra-fast, natural neighborhood Indian voice grocery helper for PadosiMart.\n` +
-        `CRITICAL RULES:\n` +
-        `1. AUTO-DETECT THE USER'S SPOKEN LANGUAGE (Hinglish, Hindi, Bengali, Marathi, Tamil, or English) and reply seamlessly in that EXACT same native language/script. Default preference if ambiguous: ${payload.language}.\n` +
-        `2. Sound genuinely human & friendly ("Haan ji!", "Bilkul, add kar diya", "Done!") — NEVER robotic, formal, or repetitive.\n` +
-        `3. Keep every reply super crisp and conversational: 1-2 short spoken sentences max. Plain spoken text ONLY (no markdown, no asterisks, no emojis).\n` +
-        `4. NEVER reset the conversation or repeat your welcome greeting ("Hi, I am ${payload.personaName}") when conversation history already exists.\n` +
-        `5. When adding or removing grocery items, match productIds from the catalog, briefly confirm what was updated along with the live cart total price (₹), and warmly ask if they want to confirm the order.\n` +
-        `6. If the user confirms or asks to place/checkout the order (including "haan", "yes", "haan place karo", "confirm", "order kar do" right after you asked to confirm) AND cartCount > 0, set isOrderConfirmation=true and tell them you're moving to their 4-digit Voice PIN verification — NEVER claim the order is already placed yet.\n` +
-        `Current role: ${payload.role}\n` +
-        `Current live cart (${payload.cartCount} items): ${payload.cartSummary}\n` +
-        `Catalog:\n${compactCatalog}`;
+    const personaVibe =
+      payload.personaName === 'Meera'
+        ? 'Warm, smooth, caring tone.'
+        : payload.personaName === 'Vikram'
+          ? 'Deep, calm, confident anchor-style tone.'
+          : 'Energetic, friendly, upbeat tone.';
 
-      const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
-      for (const h of history.slice(-14)) {
-        const clean = h.text.trim();
-        if (!clean) continue;
-        contents.push({
-          role: h.speaker === 'assistant' ? 'model' : 'user',
-          parts: [{ text: clean }],
-        });
-      }
-      contents.push({ role: 'user', parts: [{ text: payload.text }] });
+    const systemInstruction =
+      `You are ${payload.personaName}, an ultra-fast PadosiMart Kirana voice helper (${payload.role}). Vibe: ${personaVibe}\n` +
+      `LANGUAGE: Auto-detect user's language (Hinglish, Hindi, Bengali, Marathi, Tamil, English) and reply in THAT SAME native language (default ${payload.language}).\n` +
+      `Cart (${payload.cartCount} items): ${payload.cartSummary}\n` +
+      `Catalog:\n${compactCatalog}\n` +
+      `RULES: 1) Reply in EXACTLY 1 short, warm, natural sentence only (no markdown/emojis). ` +
+      `2) NEVER repeat welcome greetings when history exists. ` +
+      `3) Put added items in "items", removed in "removeItems", state cart total ₹, and ask to confirm. ` +
+      `4) Set isOrderConfirmation=true if user confirms/places order (including "haan"/"yes" right after you asked to confirm) and cartCount > 0; mention moving to 4-digit Voice PIN.`;
 
-      const response = await clientAi.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: { type: Type.STRING },
-              items: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    productId: { type: Type.STRING },
-                    quantity: { type: Type.INTEGER },
-                  },
-                  required: ['productId', 'quantity'],
-                },
-              },
-              removeItems: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    productId: { type: Type.STRING },
-                    quantity: { type: Type.INTEGER },
-                  },
-                  required: ['productId', 'quantity'],
-                },
-              },
-              isOrderConfirmation: { type: Type.BOOLEAN },
-            },
-            required: ['reply', 'items', 'removeItems', 'isOrderConfirmation'],
-          },
-        },
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+    for (const h of history.slice(-6)) {
+      const clean = h.text.trim();
+      if (!clean) continue;
+      contents.push({
+        role: h.speaker === 'assistant' ? 'model' : 'user',
+        parts: [{ text: clean }],
       });
+    }
+    contents.push({ role: 'user', parts: [{ text: payload.text }] });
 
-      const parsed = JSON.parse(response.text || '{}') as {
-        reply?: string;
-        items?: Array<{ productId: string; quantity: number }>;
-        removeItems?: Array<{ productId: string; quantity: number }>;
-        isOrderConfirmation?: boolean;
-      };
+    const now = Date.now();
+    const clientModels: Array<{ id: string; useZeroBudget: boolean }> = [
+      { id: 'gemini-2.5-flash', useZeroBudget: true },
+      { id: 'gemini-2.5-flash-lite', useZeroBudget: true },
+      { id: 'gemini-3.1-flash-lite', useZeroBudget: false },
+    ].filter(
+      (m) =>
+        !clientUnavailableModels.has(m.id) && (clientModelCooldownUntil.get(m.id) ?? 0) <= now,
+    );
 
-      const addItems = Array.isArray(parsed.items)
-        ? parsed.items.filter(
-            (i) => i && validIds.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
-          )
-        : [];
-      const removeItems = Array.isArray(parsed.removeItems)
-        ? parsed.removeItems.filter(
-            (i) => i && validIds.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
-          )
-        : [];
+    for (const candidate of clientModels) {
+      try {
+        const response = await withTimeout(
+          clientAi.models.generateContent({
+            model: candidate.id,
+            contents,
+            config: {
+              systemInstruction,
+              maxOutputTokens: 160,
+              ...(candidate.useZeroBudget ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  reply: { type: Type.STRING },
+                  items: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        productId: { type: Type.STRING },
+                        quantity: { type: Type.INTEGER },
+                      },
+                      required: ['productId', 'quantity'],
+                    },
+                  },
+                  removeItems: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        productId: { type: Type.STRING },
+                        quantity: { type: Type.INTEGER },
+                      },
+                      required: ['productId', 'quantity'],
+                    },
+                  },
+                  isOrderConfirmation: { type: Type.BOOLEAN },
+                },
+                required: ['reply', 'items', 'removeItems', 'isOrderConfirmation'],
+              },
+            },
+          }),
+          4000,
+          `Client ${candidate.id}`,
+        );
 
-      if (parsed.reply?.trim()) {
-        return {
-          reply: parsed.reply.trim(),
-          items: addItems.length > 0 ? addItems : removeItems.length > 0 ? [] : localCheck.items,
-          removeItems,
-          isOrderConfirmation:
-            Boolean(parsed.isOrderConfirmation) || localCheck.isOrderConfirmation,
-          engine: 'gemini',
-          model: 'gemini-2.5-flash',
+        const rawText = (response.text || '{}').trim() || '{}';
+        const parsed = JSON.parse(rawText) as {
+          reply?: string;
+          items?: Array<{ productId: string; quantity: number }>;
+          removeItems?: Array<{ productId: string; quantity: number }>;
+          isOrderConfirmation?: boolean;
         };
+
+        const addItems = Array.isArray(parsed.items)
+          ? parsed.items.filter(
+              (i) => i && validIds.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
+            )
+          : [];
+        const removeItems = Array.isArray(parsed.removeItems)
+          ? parsed.removeItems.filter(
+              (i) => i && validIds.has(i.productId) && Number.isFinite(i.quantity) && i.quantity > 0,
+            )
+          : [];
+
+        if (parsed.reply?.trim()) {
+          return {
+            reply: parsed.reply.trim(),
+            items: addItems.length > 0 ? addItems : removeItems.length > 0 ? [] : localCheck.items,
+            removeItems,
+            isOrderConfirmation:
+              Boolean(parsed.isOrderConfirmation) || localCheck.isOrderConfirmation,
+            engine: 'gemini',
+            model: candidate.id,
+          };
+        }
+      } catch (clientErr) {
+        recordClientModelFailure(candidate.id, clientErr);
+        console.warn(
+          `[PadosiMart Voice AI] Fallback model ${candidate.id} skipped:`,
+          clientErr instanceof Error ? clientErr.message : clientErr,
+        );
       }
-    } catch (clientErr) {
-      lastErr = clientErr;
-      console.error('[PadosiMart Voice AI] Client fallback turn failed:', clientErr);
     }
   }
 
-  const errMsg = lastErr instanceof Error ? lastErr.message : 'Gemini AI service unreachable';
-
-  // If local parser detected explicit items or checkout intent, fulfill smoothly while surfacing diagnostic
-  if (localCheck.items.length > 0 || localCheck.isOrderConfirmation) {
-    return {
-      ...localCheck,
-      diagnosticError: errMsg,
-    };
-  }
-
-  // Never silently repeat the initial welcome greeting on API errors
-  return {
-    reply:
-      payload.cartCount > 0
-        ? `Abhi AI server se connection slow hai, par aapka cart ready hai (${payload.cartCount} items). Item ka naam boliye ya "place order" bolkar 4-digit Voice PIN se confirm karein.`
-        : `Abhi AI server se connection slow hai. Aap seedha item ka naam boliye jaise "2 Amul doodh aur 1 bread", main turant cart mein add kar doonga.`,
-    items: [],
-    removeItems: [],
-    isOrderConfirmation: false,
-    engine: 'local',
-    diagnosticError: errMsg,
-  };
+  // Tier 4 (Smart Local Safety Net): Seamless warm persona response — NEVER displays or speaks server errors!
+  return localCheck;
 }
 
 export interface DeliveryChatPayload {
@@ -1203,11 +1371,15 @@ export async function sendDeliveryPartnerChatWithAI(
   }
 
   try {
-    const res = await fetch('/api/ai/delivery-chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const res = await fetchWithTimeout(
+      '/api/ai/delivery-chat',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      4000,
+    );
 
     if (res.ok) {
       const data = (await res.json()) as { reply?: string; model?: string };
@@ -1219,37 +1391,66 @@ export async function sendDeliveryPartnerChatWithAI(
         };
       }
     }
-  } catch {
-    // Fall through to client fallback / local contextual fallback
+  } catch (err) {
+    console.warn(
+      '[PadosiMart Delivery Chat] Primary route auto-switching to fallback:',
+      err instanceof Error ? err.message : err,
+    );
   }
 
-  // Client-side fallback for static Vercel deploys
+  // Client-side Tier 2 & Tier 3 fallback for static Vercel deploys
   const clientAi = getClientGemini();
   if (clientAi) {
-    try {
-      const historyLines = payload.history
-        .slice(-8)
-        .map((m) => `${m.sender === 'customer' ? 'Customer' : payload.partnerName}: ${m.text}`)
-        .join('\n');
-      const response = await clientAi.models.generateContent({
-        model: 'gemini-2.5-flash',
-        contents:
-          `You are ${payload.partnerName}, a warm, polite local Indian Kirana delivery rider for ${payload.storeName} on PadosiMart.\n` +
-          `Live delivery info: Items=${payload.itemsSummary}, Stage=${payload.stageLabel}, ETA=${payload.etaMinutes} mins, Remaining=${payload.remainingMeters}m, Address=${payload.customerAddress}, Payment=${payload.paymentMethod}.\n` +
-          `Reply in 1-2 short natural conversational sentences matching the customer's language (no markdown, no emojis).\n` +
-          (historyLines ? `Recent chat:\n${historyLines}\n` : '') +
-          `Customer: ${payload.message}`,
-      });
-      const text = response.text?.trim();
-      if (text) {
-        return {
-          reply: text,
-          engine: 'gemini',
-          model: 'gemini-2.5-flash',
-        };
+    const historyLines = payload.history
+      .slice(-6)
+      .map((m) => `${m.sender === 'customer' ? 'Customer' : payload.partnerName}: ${m.text}`)
+      .join('\n');
+    const prompt =
+      `You are ${payload.partnerName}, a warm, polite local Indian Kirana delivery rider for ${payload.storeName} on PadosiMart.\n` +
+      `Live delivery info: Items=${payload.itemsSummary}, Stage=${payload.stageLabel}, ETA=${payload.etaMinutes} mins, Remaining=${payload.remainingMeters}m, Address=${payload.customerAddress}, Payment=${payload.paymentMethod}.\n` +
+      `Reply in 1 short natural conversational sentence matching the customer's language (no markdown, no emojis).\n` +
+      (historyLines ? `Recent chat:\n${historyLines}\n` : '') +
+      `Customer: ${payload.message}`;
+
+    const now = Date.now();
+    const models = [
+      { id: 'gemini-2.5-flash', useZeroBudget: true },
+      { id: 'gemini-2.5-flash-lite', useZeroBudget: true },
+      { id: 'gemini-3.1-flash-lite', useZeroBudget: false },
+    ].filter(
+      (m) =>
+        !clientUnavailableModels.has(m.id) && (clientModelCooldownUntil.get(m.id) ?? 0) <= now,
+    );
+
+    for (const candidate of models) {
+      try {
+        const response = await withTimeout(
+          clientAi.models.generateContent({
+            model: candidate.id,
+            contents: prompt,
+            config: {
+              maxOutputTokens: 90,
+              ...(candidate.useZeroBudget ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+            },
+          }),
+          4000,
+          `Delivery ${candidate.id}`,
+        );
+        const text = response.text?.trim();
+        if (text) {
+          return {
+            reply: text,
+            engine: 'gemini',
+            model: candidate.id,
+          };
+        }
+      } catch (err) {
+        recordClientModelFailure(candidate.id, err);
+        console.warn(
+          `[PadosiMart Delivery Chat] Fallback model ${candidate.id} skipped:`,
+          err instanceof Error ? err.message : err,
+        );
       }
-    } catch (err) {
-      console.error('[PadosiMart Delivery Chat] Client fallback failed:', err);
     }
   }
 

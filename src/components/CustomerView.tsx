@@ -53,6 +53,7 @@ import type {
 } from '../types';
 import { fetchSplitRouterAdvice, parseHinglishCartWithAI } from '../utils/aiClient';
 import { createBrowserSpeechRecognizer, type SpeechRecognitionLike } from '../utils/audio';
+import { buildOrderDukandarNotification } from '../utils/dukandarNotifications';
 import type { SplitRouterAdvice } from '../utils/hinglishParser';
 import { AudioTranscribeButton } from './AudioTranscribeButton';
 import { BudgetBundleMaker } from './BudgetBundleMaker';
@@ -115,6 +116,7 @@ export function CustomerView() {
     submitOrderFeedback,
     setActiveTab,
     showToast,
+    showDukandarToast,
   } = useStore();
   const { language, speechLang, t } = useLanguage();
   const antiCancel = useMemo(() => getAntiCancelStrings(language), [language]);
@@ -447,11 +449,15 @@ export function CustomerView() {
     setDraftRating(0);
     setHoverRating(0);
     setDraftComment('');
-    showToast(
-      `Order #${placed.id} sent to ${placed.splits.map((s) => s.storeName).join(' & ')}`,
-      'Opening live map tracking & delivery partner chat!',
-      'emerald',
-    );
+    const notice = buildOrderDukandarNotification(placed, 'placed', language);
+    const primaryStoreObj = subscribedStores.find((s) => s.id === placed.splits[0]?.storeId);
+    showDukandarToast({
+      storeName: notice.storeName,
+      message: notice.message,
+      stageTag: notice.stageTag,
+      storeAvatarSrc: primaryStoreObj?.imageSrc,
+      tone: notice.tone,
+    });
   }
 
   const primaryStore = subscribedStores[0] ?? null;

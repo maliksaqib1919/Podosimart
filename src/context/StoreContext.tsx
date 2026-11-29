@@ -34,7 +34,11 @@ import type {
   StoreId,
 } from '../types';
 import { fetchServerAIStatus, type ServerAIStatus } from '../utils/aiClient';
-import { playMerchantOrderPing, speakIncomingOrderHinglish } from '../utils/audio';
+import {
+  playMerchantOrderPing,
+  playSoftDukandarChime,
+  speakIncomingOrderHinglish,
+} from '../utils/audio';
 
 const STORAGE_KEYS = {
   stores: 'padosimart_v1_stores',
@@ -116,6 +120,10 @@ export interface ToastMessage {
   title: string;
   subtitle?: string;
   tone: 'emerald' | 'amber' | 'slate';
+  kind?: 'standard' | 'dukandar';
+  storeName?: string;
+  storeAvatarSrc?: string;
+  stageTag?: string;
 }
 
 export interface OrderPingAlert {
@@ -163,6 +171,14 @@ interface StoreContextValue {
   toast: ToastMessage | null;
   dismissToast: () => void;
   showToast: (title: string, subtitle?: string, tone?: 'emerald' | 'amber' | 'slate') => void;
+  showDukandarToast: (params: {
+    storeName: string;
+    message: string;
+    stageTag?: string;
+    storeAvatarSrc?: string;
+    tone?: 'emerald' | 'amber' | 'slate';
+    silent?: boolean;
+  }) => void;
   latestOrderPing: OrderPingAlert | null;
   unacknowledgedOrderIds: string[];
   acknowledgeOrderPing: (orderId?: string) => void;
@@ -299,12 +315,44 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
       }
-      setToast({ id: Date.now(), title, subtitle, tone });
+      setToast({ id: Date.now(), title, subtitle, tone, kind: 'standard' });
       toastTimerRef.current = window.setTimeout(() => {
         setToast(null);
       }, 4200);
     },
     [],
+  );
+
+  const showDukandarToast = useCallback(
+    (params: {
+      storeName: string;
+      message: string;
+      stageTag?: string;
+      storeAvatarSrc?: string;
+      tone?: 'emerald' | 'amber' | 'slate';
+      silent?: boolean;
+    }) => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      if (!params.silent && settings.soundEffectsEnabled) {
+        playSoftDukandarChime();
+      }
+      setToast({
+        id: Date.now(),
+        title: params.storeName,
+        subtitle: params.message,
+        tone: params.tone ?? 'emerald',
+        kind: 'dukandar',
+        storeName: params.storeName,
+        storeAvatarSrc: params.storeAvatarSrc,
+        stageTag: params.stageTag,
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast(null);
+      }, 5600);
+    },
+    [settings.soundEffectsEnabled],
   );
 
   const dismissToast = useCallback(() => {
@@ -1251,6 +1299,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     toast,
     dismissToast,
     showToast,
+    showDukandarToast,
     latestOrderPing,
     unacknowledgedOrderIds,
     acknowledgeOrderPing,

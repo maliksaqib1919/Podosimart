@@ -65,6 +65,7 @@ import {
   speakNaturalMerchantAlert,
   type SpeechRecognitionLike,
 } from '../utils/audio';
+import { buildOrderDukandarNotification } from '../utils/dukandarNotifications';
 import { AudioTranscribeButton } from './AudioTranscribeButton';
 import { MerchantGrowthToolkit } from './MerchantGrowthToolkit';
 import { MerchantOrderHeatmap } from './MerchantOrderHeatmap';
@@ -148,6 +149,7 @@ export function MerchantView() {
     updateSettings,
     setActiveTab,
     showToast,
+    showDukandarToast,
     latestOrderPing,
     unacknowledgedOrderIds,
     acknowledgeOrderPing,
@@ -533,13 +535,15 @@ export function MerchantView() {
 
   function handleAdvanceStatus(order: Order, split: ShopSplitOrder, nextStatus: OrderStepStatus) {
     advanceSplitStatus(order.id, split.storeId, nextStatus);
-    const labelMap: Record<OrderStepStatus, string> = {
-      placed: 'Order Placed',
-      accepted: 'Confirmed & Packed',
-      walking: `${split.helperName} out for 500m walk delivery`,
-      delivered: 'Marked Delivered',
-    };
-    showToast(`Order #${order.id} updated`, labelMap[nextStatus], 'emerald');
+    const notice = buildOrderDukandarNotification(order, nextStatus, language, split);
+    const storeObj = stores.find((s) => s.id === split.storeId);
+    showDukandarToast({
+      storeName: notice.storeName,
+      message: notice.message,
+      stageTag: notice.stageTag,
+      storeAvatarSrc: storeObj?.imageSrc,
+      tone: notice.tone,
+    });
   }
 
   const subTabs: Array<{

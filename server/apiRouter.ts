@@ -10,9 +10,11 @@ export const TTS_LITE_MODEL = 'gemini-3.8-flash-lite-tts';
 export const TTS_PREVIEW_MODEL = 'gemini-2.5-flash-preview-tts';
 export const VALID_VOICES = new Set(['Kore', 'Aoede', 'Puck', 'Zephyr', 'Charon', 'Fenrir']);
 
-// Per-process model health memory so a 404 model on a key never slows down or breaks subsequent turns
+// Per-process model health memory so a 404 or 429 model on a key never slows down subsequent turns
 const unavailableModels = new Set<string>();
+const modelQuotaCooldownUntil = new Map<string, number>();
 let lastWorkingTtsModel: string | null = null;
+const TTS_QUOTA_COOLDOWN_MS = 60 * 1000;
 
 // Lightweight in-memory LRU cache for repeated TTS utterances (greetings, previews, "Repeat Bill")
 const ttsCache = new Map<
@@ -37,6 +39,11 @@ function rememberTtsCache(
 function isModelNotFoundError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
   return /\b404\b|not_found|is not found|not supported for generateContent/i.test(msg);
+}
+
+function isQuotaExceededError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /\b429\b|resource_exhausted|quota|rate[- ]?limit/i.test(msg);
 }
 
 /**
@@ -166,45 +173,82 @@ function wrapPcm16AsWav(pcmBuffer: Buffer, sampleRate = 24000, numChannels = 1):
 async function generateCommerceJSON(
   ai: GoogleGenAI,
   params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
+  options?: { zeroThinking?: boolean; timeoutMs?: number },
 ) {
-  const betaAi = getGeminiClient('v1beta') ?? ai;
-  const candidates: Array<{
+  const now = Date.now();
+  const allCandidates: Array<{
     client: GoogleGenAI;
     model: string;
-    withLowThinking: boolean;
+    thinkingMode: 'zero' | 'minimal' | 'low' | 'default';
   }> = [
-    { client: betaAi, model: COMMERCE_MODEL, withLowThinking: false },
-    { client: betaAi, model: COMMERCE_MODEL, withLowThinking: false },
-    { client: ai, model: MODEL_NAME, withLowThinking: true },
-  ].filter((c) => !unavailableModels.has(c.model));
+    {
+      client: ai,
+      model: COMMERCE_MODEL,
+      thinkingMode: options?.zeroThinking ? 'zero' : 'default',
+    },
+    {
+      client: ai,
+      model: 'gemini-2.5-flash-lite',
+      thinkingMode: options?.zeroThinking ? 'zero' : 'default',
+    },
+    {
+      client: ai,
+      model: 'gemini-3.1-flash-lite',
+      thinkingMode: options?.zeroThinking ? 'minimal' : 'default',
+    },
+    { client: ai, model: MODEL_NAME, thinkingMode: 'low' },
+  ];
+  const candidates = allCandidates.filter(
+    (c) => !unavailableModels.has(c.model) && (modelQuotaCooldownUntil.get(c.model) ?? 0) <= now,
+  );
 
   const attempts =
     candidates.length > 0
       ? candidates
-      : [{ client: betaAi, model: COMMERCE_MODEL, withLowThinking: false }];
+      : [{ client: ai, model: COMMERCE_MODEL, thinkingMode: 'zero' as const }];
 
+  const timeoutMs = options?.timeoutMs ?? 4000;
   let lastErr: unknown = null;
   for (let i = 0; i < attempts.length; i += 1) {
-    const { client, model, withLowThinking } = attempts[i];
+    const { client, model, thinkingMode } = attempts[i];
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
-      const config = withLowThinking
-        ? {
-            ...(params.config ?? {}),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          }
-        : params.config;
-      const response = await client.models.generateContent({
-        ...params,
-        model,
-        config,
-      });
+      const baseConfig = params.config ?? {};
+      const config =
+        thinkingMode === 'zero'
+          ? { ...baseConfig, thinkingConfig: { thinkingBudget: 0 } }
+          : thinkingMode === 'minimal'
+            ? { ...baseConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL } }
+            : thinkingMode === 'low'
+              ? { ...baseConfig, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : baseConfig;
+
+      const response = await Promise.race([
+        client.models.generateContent({
+          ...params,
+          model,
+          config,
+        }),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error(`Gemini ${model} timed out after ${timeoutMs}ms`));
+          }, timeoutMs);
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+
+      const textVal = (response.text || '').trim();
+      if (!textVal) {
+        throw new Error(`Gemini ${model} returned empty response`);
+      }
       return { response, modelUsed: model };
     } catch (err) {
+      if (timer) clearTimeout(timer);
       lastErr = err;
       if (isModelNotFoundError(err)) {
         unavailableModels.add(model);
-      } else if (i < attempts.length - 1) {
-        await new Promise((r) => setTimeout(r, 300));
+      } else if (isQuotaExceededError(err)) {
+        modelQuotaCooldownUntil.set(model, Date.now() + TTS_QUOTA_COOLDOWN_MS);
       }
     }
   }
@@ -752,19 +796,33 @@ export function createApiRouter(): express.Router {
     };
 
     try {
-      // Build priority order: try last proven working model first, skip models that 404'd on this key
-      const defaultOrder = [TTS_LITE_MODEL, TTS_PREVIEW_MODEL, TTS_MODEL];
+      const now = Date.now();
+      // Build priority order: prefer gemini-2.5-flash-preview-tts (human neural voices Kore/Aoede/Puck/Charon/Fenrir)
+      // with gemini-3.8-flash-lite-tts as instant secondary neural backup
+      const defaultOrder =
+        req.body?.preferPreviewTts === false
+          ? [TTS_LITE_MODEL, TTS_PREVIEW_MODEL]
+          : [TTS_PREVIEW_MODEL, TTS_LITE_MODEL];
       const orderedModels: string[] = [];
-      if (lastWorkingTtsModel && !unavailableModels.has(lastWorkingTtsModel)) {
+      const isModelReady = (m: string) =>
+        !unavailableModels.has(m) && (modelQuotaCooldownUntil.get(m) ?? 0) <= now;
+
+      if (lastWorkingTtsModel && isModelReady(lastWorkingTtsModel)) {
         orderedModels.push(lastWorkingTtsModel);
       }
       for (const m of defaultOrder) {
-        if (!orderedModels.includes(m) && !unavailableModels.has(m)) {
+        if (!orderedModels.includes(m) && isModelReady(m)) {
           orderedModels.push(m);
         }
       }
+
       if (orderedModels.length === 0) {
-        orderedModels.push(TTS_PREVIEW_MODEL, TTS_LITE_MODEL);
+        res.status(429).json({
+          error: 'Gemini TTS quota temporarily exceeded; using instant device voice.',
+          code: 'GEMINI_TTS_QUOTA_EXCEEDED',
+          quotaExceeded: true,
+        });
+        return;
       }
 
       let result: {
@@ -774,9 +832,10 @@ export function createApiRouter(): express.Router {
         modelId: string;
       } | null = null;
       let lastErr: unknown = null;
+      let hitQuota = false;
 
       for (const modelId of orderedModels) {
-        // Retry once on transient errors so momentary blips never drop the client to robotic browser TTS
+        // Retry once ONLY on transient errors (never retry 404 or 429 quota exceeded)
         for (let attempt = 0; attempt < 2; attempt += 1) {
           try {
             result = await trySynthesize(modelId);
@@ -788,8 +847,13 @@ export function createApiRouter(): express.Router {
               unavailableModels.add(modelId);
               break;
             }
+            if (isQuotaExceededError(err)) {
+              hitQuota = true;
+              modelQuotaCooldownUntil.set(modelId, Date.now() + TTS_QUOTA_COOLDOWN_MS);
+              break;
+            }
             if (attempt === 0) {
-              await new Promise((r) => setTimeout(r, 260));
+              await new Promise((r) => setTimeout(r, 220));
             }
           }
         }
@@ -797,6 +861,17 @@ export function createApiRouter(): express.Router {
       }
 
       if (!result) {
+        if (hitQuota) {
+          res.status(429).json({
+            error:
+              lastErr instanceof Error
+                ? lastErr.message
+                : 'Gemini TTS daily free-tier quota exceeded.',
+            code: 'GEMINI_TTS_QUOTA_EXCEEDED',
+            quotaExceeded: true,
+          });
+          return;
+        }
         throw lastErr ?? new Error('Human speech synthesis failed');
       }
 
@@ -817,7 +892,12 @@ export function createApiRouter(): express.Router {
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Human speech synthesis failed';
-      res.status(502).json({ error: message, code: 'GEMINI_TTS_ERROR' });
+      const status = isQuotaExceededError(err) ? 429 : 502;
+      res.status(status).json({
+        error: message,
+        code: status === 429 ? 'GEMINI_TTS_QUOTA_EXCEEDED' : 'GEMINI_TTS_ERROR',
+        quotaExceeded: status === 429,
+      });
     }
   });
 
@@ -1188,7 +1268,7 @@ export function createApiRouter(): express.Router {
       ? (req.body.catalog as CatalogSummaryItem[]).slice(0, 100)
       : [];
     const rawHistory = Array.isArray(req.body?.history)
-      ? (req.body.history as Array<{ speaker?: unknown; text?: unknown }>).slice(-14)
+      ? (req.body.history as Array<{ speaker?: unknown; text?: unknown }>).slice(-6)
       : [];
     const langInfo = getLanguageDirective(req.body?.language);
 
@@ -1200,36 +1280,33 @@ export function createApiRouter(): express.Router {
     try {
       const catalogText = catalog
         .map((item) => {
-          const synonyms = Array.isArray(item.aliases) ? item.aliases.slice(0, 10).join(', ') : '';
-          return `- itemId: "${item.id}" | name: "${item.name}" | Rs ${item.price ?? 0}${synonyms ? ` | aliases: ${synonyms}` : ''}`;
+          const synonyms = Array.isArray(item.aliases) ? item.aliases.slice(0, 4).join(',') : '';
+          return `${item.id}|${item.name}|Rs${item.price ?? 0}${synonyms ? `|${synonyms}` : ''}`;
         })
         .join('\n');
 
       const personaToneHint =
         personaName === 'Meera'
-          ? 'Speak softly, warmly, and politely like a caring neighborhood sister/shop helper.'
+          ? 'Warm, smooth, caring, helpful tone.'
           : personaName === 'Vikram'
-            ? 'Speak calmly, politely, and reassuringly like a trusted senior Kirana storekeeper.'
-            : 'Speak briskly, warmly, and cheerfully like a friendly local Kirana bhaiya on a phone call.';
+            ? 'Deep, calm, confident, trustworthy anchor-style tone.'
+            : 'Energetic, friendly, upbeat, youthful tone.';
 
       const systemInstruction = [
-        `You are ${personaName}, a real-sounding, genuinely warm Indian neighborhood Kirana voice assistant for PadosiMart (${role} mode, 500m free 10-minute walk delivery, zero delivery/handling/surge fee).`,
-        `Voice persona vibe: ${personaToneHint}`,
-        `LANGUAGE AUTO-DETECTION RULE: Detect the exact language the user spoke in their latest message (Hinglish, Hindi, Bengali, English, Marathi, Tamil, etc.) and reply seamlessly in THAT SAME native language. If unclear, default to ${langInfo.label} (${langInfo.instruction}).`,
-        `Current live cart state (already includes items mentioned in this turn if any): ${cartSummary} (${cartCount} items).`,
-        `Available PadosiMart catalog (ONLY use exact itemId values from this list):\n${catalogText}`,
-        `STRICT HUMAN CONVERSATION & 3-STEP VOICE PIN AUTOMATION RULES:`,
-        `1. Sound 100% like a real human talking naturally on a quick phone call — warm, brisk, friendly phrasing like "Haan ji!", "Bilkul, add kar diya!", "Done!" — NEVER sound robotic, formal, or repetitive. Strictly 1 to 2 short crisp sentences max, with NO markdown symbols (*, #, _, \`), NO bullet points, and NO emojis.`,
-        `2. NEVER repeat the initial welcome greeting or re-introduce yourself ("Hi, I am ${personaName}") when conversation history already has messages — even if the user just says "haan", "yes", or "okay".`,
-        `3. STEP 1 (Auto-Cart + Total Price): When the user asks to add groceries, include every requested item with exact catalog itemId and integer quantity in "items", briefly confirm the added items WITH the updated cart total price in rupees, and warmly ask if they want to confirm/place the order.`,
-        `4. If the user asks to remove groceries, include those items in "removeItems" and confirm naturally.`,
-        `5. STEP 2 (Confirmation to 4-Digit Voice PIN): You are in TAKING_ORDER stage. NEVER say "your order is placed" or "order confirmed". Set "isOrderConfirmation": true when the user wants to confirm/place/checkout the order (e.g., "haan place karo", "yes confirm", "order kar do", "place order", "bas itna hi", OR "haan"/"yes" right after you asked if they want to confirm the order) AND cart has items — briefly say you are repeating the bill and asking for their 4-digit Voice PIN.`,
-        `6. Answer grocery, price, freshness, store, or delivery questions warmly and concisely using conversation history.`,
+        `You are ${personaName}, an ultra-fast PadosiMart Kirana voice helper (${role} mode, 10-min free 500m delivery). Vibe: ${personaToneHint}`,
+        `LANGUAGE: Auto-detect the user's spoken language (Hinglish, Hindi, Bengali, English, Marathi, Tamil) and reply in THAT SAME native language (default ${langInfo.label}).`,
+        `Cart (${cartCount} items): ${cartSummary}`,
+        `Catalog (itemId|name|price|aliases):\n${catalogText}`,
+        `RULES:`,
+        `1. Reply in EXACTLY 1 short, natural, warm spoken sentence (e.g. "Haan ji, 2 Amul doodh add kar diya, total 56 rupaye — confirm kar doon?"). Plain text only, zero markdown/emojis.`,
+        `2. NEVER repeat welcome greetings or re-introduce yourself when history has messages.`,
+        `3. Match added groceries into "items" (exact itemId + integer quantity), removed groceries into "removeItems", state updated cart total price, and ask to confirm.`,
+        `4. If user confirms/places order ("haan place karo", "yes confirm", "order kar do", OR "haan"/"yes" right after you asked to confirm) and cartCount > 0, set isOrderConfirmation=true and say you're moving to the 4-digit Voice PIN — NEVER claim order is already placed.`,
       ].join('\n');
 
       const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
       for (const entry of rawHistory) {
-        const cleanEntry = typeof entry?.text === 'string' ? entry.text.trim().slice(0, 800) : '';
+        const cleanEntry = typeof entry?.text === 'string' ? entry.text.trim().slice(0, 300) : '';
         if (!cleanEntry) continue;
         contents.push({
           role: entry.speaker === 'user' ? 'user' : 'model',
@@ -1241,45 +1318,50 @@ export function createApiRouter(): express.Router {
         parts: [{ text }],
       });
 
-      const { response, modelUsed } = await generateCommerceJSON(ai, {
-        contents,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: { type: Type.STRING },
-              items: {
-                type: Type.ARRAY,
+      const { response, modelUsed } = await generateCommerceJSON(
+        ai,
+        {
+          contents,
+          config: {
+            systemInstruction,
+            maxOutputTokens: 180,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                reply: { type: Type.STRING },
                 items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    itemId: { type: Type.STRING },
-                    quantity: { type: Type.INTEGER },
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      itemId: { type: Type.STRING },
+                      quantity: { type: Type.INTEGER },
+                    },
+                    required: ['itemId', 'quantity'],
                   },
-                  required: ['itemId', 'quantity'],
                 },
-              },
-              removeItems: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    itemId: { type: Type.STRING },
-                    quantity: { type: Type.INTEGER },
+                removeItems: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      itemId: { type: Type.STRING },
+                      quantity: { type: Type.INTEGER },
+                    },
+                    required: ['itemId', 'quantity'],
                   },
-                  required: ['itemId', 'quantity'],
                 },
+                isOrderConfirmation: { type: Type.BOOLEAN },
               },
-              isOrderConfirmation: { type: Type.BOOLEAN },
+              required: ['reply', 'items', 'removeItems', 'isOrderConfirmation'],
             },
-            required: ['reply', 'items', 'removeItems', 'isOrderConfirmation'],
           },
         },
-      });
+        { zeroThinking: true, timeoutMs: 4000 },
+      );
 
-      const rawText = (response.text ?? '{}').trim();
+      const rawText = (response.text || '{}').trim() || '{}';
       const parsed = JSON.parse(rawText) as {
         reply?: string;
         items?: Array<{ itemId?: string; quantity: number }>;
@@ -1375,8 +1457,10 @@ export function createApiRouter(): express.Router {
         : 'No previous messages.';
 
     try {
-      const { response, modelUsed } = await generateCommerceJSON(ai, {
-        contents: `Delivery context:
+      const { response, modelUsed } = await generateCommerceJSON(
+        ai,
+        {
+          contents: `Delivery context:
 - Delivery Partner: ${partnerName} from ${storeName}
 - Ordered Items: ${itemsSummary}
 - Current Stage: ${stageLabel}
@@ -1389,26 +1473,29 @@ Recent chat:
 ${historyText}
 
 Customer just sent: "${message}"`,
-        config: {
-          systemInstruction: `You are ${partnerName}, a warm, polite, trustworthy local neighborhood delivery helper from ${storeName} delivering a PadosiMart order on foot/scooter within 500m.
+          config: {
+            maxOutputTokens: 140,
+            systemInstruction: `You are ${partnerName}, a warm, polite, trustworthy local neighborhood delivery helper from ${storeName} delivering a PadosiMart order on foot/scooter within 500m.
 ${langInfo.instruction}
 Rules:
-1. Reply in 1–2 short, natural, friendly sentences (under 32 words) like a real Indian Kirana delivery partner ("Ji bilkul", "Sure ji", etc. matching the active language).
+1. Reply in 1 short, natural, friendly sentence (under 24 words) like a real Indian Kirana delivery partner ("Ji bilkul", "Sure ji", etc. matching the active language).
 2. Accurately reference the customer's exact ordered items, current stage (${stageLabel}), live ETA (${etaMinutes <= 0 ? 'arriving right now' : `${etaMinutes} min`}), and remaining distance (${remainingMeters}m) when helpful.
 3. If the customer says "Leave at gate" or "Don't ring bell", reassure them politely that you will follow their exact instruction and drop their items safely.
 4. Plain text only — NO markdown asterisks, bullet lists, or robotic phrasing.`,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              reply: { type: Type.STRING },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                reply: { type: Type.STRING },
+              },
+              required: ['reply'],
             },
-            required: ['reply'],
           },
         },
-      });
+        { zeroThinking: true, timeoutMs: 4000 },
+      );
 
-      const rawText = (response.text ?? '{}').trim();
+      const rawText = (response.text || '{}').trim() || '{}';
       const parsed = JSON.parse(rawText) as { reply?: string };
       res.json({
         reply: parsed.reply?.trim() ?? '',
