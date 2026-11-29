@@ -27,6 +27,14 @@ import { DEFAULT_NEIGHBORHOOD_CENTER, offsetLatLng } from '../data/seed';
 import type { Order, OrderStepStatus } from '../types';
 import { sendDeliveryPartnerChatWithAI } from '../utils/aiClient';
 import { buildDukandarNotification } from '../utils/dukandarNotifications';
+import {
+  fetchSupabaseOrderById,
+  getActiveSupabaseOrderId,
+  isSupabaseConfigured,
+  mapSupabaseStatusToStep,
+  subscribeToSupabaseOrderById,
+  type SupabaseOrderRow,
+} from '../utils/supabaseClient';
 
 interface LiveOrderTrackingScreenProps {
   orderId: string;
@@ -241,6 +249,7 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
     stores,
     settings,
     advanceSplitStatus,
+    syncOrderFromSupabase,
     submitOrderFeedback,
     setActiveTab,
     showToast,
@@ -317,6 +326,18 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
   const [hoverRating, setHoverRating] = useState<number>(0);
   const [draftComment, setDraftComment] = useState<string>('');
 
+  const activeSupabaseOrderId = useMemo(() => {
+    if (!isSupabaseConfigured) return null;
+    return order?.supabaseOrderId ?? getActiveSupabaseOrderId();
+  }, [order?.supabaseOrderId]);
+  const isCloudSynced = Boolean(activeSupabaseOrderId && isSupabaseConfigured);
+
+  const [cloudStep, setCloudStep] = useState<OrderStepStatus | null>(() =>
+    order?.splits[0]?.status ?? null,
+  );
+  const [cloudRealtimeConnected, setCloudRealtimeConnected] = useState<boolean>(false);
+  const lastCloudToastSigRef = useRef<string>('');
+
   // Leaflet instance refs
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
@@ -343,17 +364,122 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
       items: allOrderItems,
       language,
     });
+    const initialMsg = order.dukandarMessage || receivedNotice.chatMessage;
     setMessages([
       {
         id: `welcome-${order.id}`,
         sender: 'partner',
-        text: receivedNotice.chatMessage,
+        text: initialMsg,
         timeLabel: formatTimeNow(),
       },
     ]);
     setUnreadCount(0);
     lastSyncedStageRef.current = initialAlreadyDelivered ? 'delivered' : null;
   }, [order?.id, partnerName, storeName, allOrderItems, language, initialAlreadyDelivered]);
+
+  // Real-Time Supabase Sync for the active order_id (initial load on refresh + live Realtime UPDATE events)
+  useEffect(() => {
+    if (!activeSupabaseOrderId || !isSupabaseConfigured) return;
+
+    let active = true;
+
+    const applyCloudRow = (row: SupabaseOrderRow, isRealtimeEvent: boolean) => {
+      if (!active) return;
+      const mappedStep = mapSupabaseStatusToStep(row.status);
+      setCloudStep(mappedStep);
+      lastSyncedStageRef.current = mappedStep;
+      syncOrderFromSupabase(row);
+
+      const cleanMessage = (row.dukandar_message || '').trim();
+      const noticeFallback = buildDukandarNotification({
+        stage: mappedStep,
+        storeName: row.store_name || storeName,
+        partnerName,
+        items: allOrderItems,
+        language,
+        etaMinutes: primaryStore?.walkMinutes ?? 7,
+      });
+      const finalMsg = cleanMessage || noticeFallback.message;
+      const sig = `${row.id}:${row.status}:${finalMsg}`;
+
+      if (isRealtimeEvent && lastCloudToastSigRef.current !== sig) {
+        lastCloudToastSigRef.current = sig;
+
+        // Sleek floating Dukandar toast notification + soft chime
+        showDukandarToast({
+          storeName: row.store_name || storeName,
+          message: finalMsg,
+          stageTag: row.status,
+          storeAvatarSrc: primaryStore?.imageSrc,
+          tone: mappedStep === 'accepted' ? 'amber' : 'emerald',
+        });
+
+        // Push the new humanized dukandar_message cleanly inside Delivery Chat (idempotent)
+        const chatMsgId = `sb-update-${row.id}-${row.status}`;
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === chatMsgId || m.text === finalMsg)) return prev;
+          return [
+            ...prev,
+            {
+              id: chatMsgId,
+              sender: 'partner',
+              text: finalMsg,
+              timeLabel: formatTimeNow(),
+            },
+          ];
+        });
+        if (!chatOpenRef.current) {
+          setUnreadCount((c) => c + 1);
+        }
+      } else if (!isRealtimeEvent && cleanMessage) {
+        // On page refresh, make sure the latest cloud dukandar_message is also visible inside Delivery Chat
+        lastCloudToastSigRef.current = sig;
+        const chatMsgId = `sb-init-${row.id}-${row.status}`;
+        setMessages((prev) => {
+          if (prev.some((m) => m.id === chatMsgId || m.text === cleanMessage)) return prev;
+          return [
+            ...prev,
+            {
+              id: chatMsgId,
+              sender: 'partner',
+              text: cleanMessage,
+              timeLabel: formatTimeNow(),
+            },
+          ];
+        });
+      }
+    };
+
+    void fetchSupabaseOrderById(activeSupabaseOrderId).then((row) => {
+      if (row) applyCloudRow(row, false);
+    });
+
+    const unsubscribe = subscribeToSupabaseOrderById(
+      activeSupabaseOrderId,
+      (updatedRow) => applyCloudRow(updatedRow, true),
+      (status) => {
+        if (active) {
+          setCloudRealtimeConnected(status === 'SUBSCRIBED');
+        }
+      },
+    );
+
+    return () => {
+      active = false;
+      setCloudRealtimeConnected(false);
+      unsubscribe();
+    };
+  }, [
+    activeSupabaseOrderId,
+    allOrderItems,
+    language,
+    partnerName,
+    primaryStore?.imageSrc,
+    primaryStore?.walkMinutes,
+    showDukandarToast,
+    storeName,
+    syncOrderFromSupabase,
+  ]);
 
   // Auto-scroll chat feed
   useEffect(() => {
@@ -515,8 +641,41 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
   }, [routeCoords, storeLatLng, customerLatLng]);
 
   // 3. Smooth animation loop driving rider progress (0 -> 1)
+  // When synced to Supabase cloud (`isCloudSynced`), progress & stages follow the real Dukandar status!
   useEffect(() => {
     if (!order || order.isCancelled) return;
+
+    if (isCloudSynced && simRunKey === 0) {
+      const authoritativeStep = cloudStep ?? order.splits[0]?.status ?? 'placed';
+      if (authoritativeStep === 'placed') {
+        setProgress(0.06);
+        return;
+      }
+      if (authoritativeStep === 'accepted') {
+        setProgress(0.22);
+        return;
+      }
+      if (authoritativeStep === 'delivered') {
+        setProgress(1);
+        return;
+      }
+      // 'walking' (Out for Delivery): smoothly animate rider along the OSRM road (0.32 -> 0.92) until Dukandar marks Delivered
+      let rafId = 0;
+      const startTime = performance.now();
+      const travelDurationMs = 26000;
+      const step = (now: number) => {
+        const t = Math.min(1, (now - startTime) / travelDurationMs);
+        setProgress(0.32 + t * 0.6);
+        if (t < 1) {
+          rafId = window.requestAnimationFrame(step);
+        }
+      };
+      rafId = window.requestAnimationFrame(step);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+      };
+    }
+
     if (initialAlreadyDelivered && simRunKey === 0) {
       setProgress(1);
       return;
@@ -538,15 +697,30 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
     return () => {
       window.cancelAnimationFrame(rafId);
     };
-  }, [order?.id, order?.isCancelled, initialAlreadyDelivered, simRunKey]);
+  }, [
+    order?.id,
+    order?.isCancelled,
+    initialAlreadyDelivered,
+    simRunKey,
+    isCloudSynced,
+    cloudStep,
+    order?.splits,
+  ]);
 
   // Derive stage index, rider path fraction, live ETA countdown, and remaining distance
   const stageIdx: number = useMemo(() => {
+    if (isCloudSynced && simRunKey === 0) {
+      const authoritativeStep = cloudStep ?? order?.splits[0]?.status ?? 'placed';
+      if (authoritativeStep === 'delivered') return 3;
+      if (authoritativeStep === 'walking') return 2;
+      if (authoritativeStep === 'accepted') return 1;
+      return 0;
+    }
     if (progress >= 0.995) return 3; // Arrived at Doorstep
     if (progress >= 0.3) return 2; // Out for Delivery
     if (progress >= 0.14) return 1; // Packed at Kirana
     return 0; // Order Confirmed
-  }, [progress]);
+  }, [progress, isCloudSynced, simRunKey, cloudStep, order?.splits]);
 
   const activeStage = TRACKING_STAGES[stageIdx];
 
@@ -584,8 +758,10 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
   }, [routeCoords, riderTravelFraction]);
 
   // Sync live stage transitions back into StoreContext + fire humanized Dukandar floating toast cards & partner chat updates
+  // (Skipped when cloud-synced because Supabase Realtime listener already drives authoritative updates & toasts!)
   useEffect(() => {
     if (!order || order.isCancelled) return;
+    if (isCloudSynced && simRunKey === 0) return;
     const targetStatus = activeStage.key;
     if (lastSyncedStageRef.current === targetStatus) return;
     lastSyncedStageRef.current = targetStatus;
@@ -663,6 +839,7 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
     advanceSplitStatus,
     allOrderItems,
     baseEtaMinutes,
+    isCloudSynced,
     language,
     order,
     partnerName,
@@ -800,12 +977,12 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
             type="button"
             onClick={() => {
               onBack();
-              setActiveTab('merchant');
+              setActiveTab('dukandar');
             }}
             className="h-10 px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
           >
             <Store className="w-3.5 h-3.5" />
-            <span>Merchant View</span>
+            <span>Dukandar Mode</span>
           </button>
         </div>
       </div>
@@ -824,6 +1001,19 @@ export function LiveOrderTrackingScreen({ orderId, onBack }: LiveOrderTrackingSc
                   <span className="inline-flex items-center gap-1 text-amber-200 font-semibold">
                     <ShieldCheck className="w-3.5 h-3.5" />
                     Voice PIN Verified
+                  </span>
+                </>
+              )}
+              {isCloudSynced && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-200 font-semibold">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        cloudRealtimeConnected ? 'bg-emerald-300 animate-pulse' : 'bg-amber-300'
+                      }`}
+                    />
+                    {cloudRealtimeConnected ? 'Live Dukandar Sync' : 'Cloud Synced'}
                   </span>
                 </>
               )}

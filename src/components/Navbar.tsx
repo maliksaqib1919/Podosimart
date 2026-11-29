@@ -145,8 +145,27 @@ export function Navbar({ onOpenAISettings, onOpenLiveVoice }: NavbarProps) {
             })}
           </nav>
 
-          {/* Right Utility Actions: Language Switcher + Utility Icons + Live Voice + AI Engine */}
+          {/* Right Utility Actions: Dukandar Mode Toggle + Language Switcher + Utility Icons + Live Voice + AI Engine */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Clean Dukandar Mode / Customer View Toggle */}
+            <button
+              type="button"
+              onClick={() => handleNavigate(activeTab === 'dukandar' ? 'customer' : 'dukandar')}
+              title={
+                activeTab === 'dukandar'
+                  ? 'Switch back to Customer View'
+                  : 'Open Live Realtime Dukandar Panel'
+              }
+              className={`flex items-center gap-1.5 px-2.5 py-2 rounded-lg border text-xs font-bold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'dukandar'
+                  ? 'bg-[#F59E0B] border-amber-500 text-slate-950 shadow-xs'
+                  : 'bg-amber-50/80 hover:bg-amber-100 border-amber-200 text-amber-950'
+              }`}
+            >
+              <Store className="w-3.5 h-3.5 shrink-0" />
+              <span>{activeTab === 'dukandar' ? 'Customer View' : 'Dukandar Mode'}</span>
+            </button>
+
             {/* Global Multi-Language Switcher */}
             <div ref={langMenuRef} className="relative">
               <button

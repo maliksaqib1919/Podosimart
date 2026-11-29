@@ -15,11 +15,29 @@ export default defineConfig(({mode}) => {
     env.API_KEY ||
     '';
 
+  const resolvedSupabaseUrl =
+    process.env.VITE_SUPABASE_URL ||
+    env.VITE_SUPABASE_URL ||
+    '';
+
+  const resolvedSupabaseAnonKey =
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    env.VITE_SUPABASE_ANON_KEY ||
+    '';
+
+  const resolvedSupabasePublishableKey =
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    '';
+
   return {
     define: {
       'process.env.API_KEY': JSON.stringify(resolvedApiKey),
       'process.env.GEMINI_API_KEY': JSON.stringify(resolvedApiKey),
       'import.meta.env.VITE_GEMINI_API_KEY': JSON.stringify(resolvedApiKey),
+      'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(resolvedSupabaseUrl),
+      'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(resolvedSupabaseAnonKey),
+      'import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY': JSON.stringify(resolvedSupabasePublishableKey),
     },
     plugins: [
       react(),

@@ -139,11 +139,11 @@ export function buildDukandarNotification(params: {
 
   if (stage === 'accepted') {
     const byLang: Record<AppLanguage, string> = {
-      'en-IN': `Checked and packed all your ${itemsText} fresh — ${partnerFirst} is heading out in just 2 minutes!`,
-      'hi-Latn': `Sab saman check karke pack kar diya hai — bas 2 minute mein ${partnerFirst} bhaiya nikal rahe hain!`,
-      'hi-IN': `सब सामान चेक करके पैक कर दिया है — बस 2 मिनट में ${partnerFirst} भैया निकल रहे हैं!`,
-      'mr-IN': `सगळे सामान तपासून पॅक केले आहे — फक्त २ मिनिटांत ${partnerFirst} भाऊ निघत आहेत!`,
-      'bn-IN': `সব জিনিস ভালো করে দেখে প্যাক করে দিয়েছি — মাত্র ২ মিনিটেই ${partnerFirst} দাদা বেরোচ্ছেন!`,
+      'en-IN': `Checked and freshly packed all your ${itemsText} — ${partnerFirst} is heading out in 2 minutes!`,
+      'hi-Latn': `Sab saman check karke fresh pack kar diya hai, 2 minute mein ${partnerFirst} bhaiya nikal rahe hain!`,
+      'hi-IN': `सब सामान चेक करके ताज़ा पैक कर दिया है, 2 मिनट में ${partnerFirst} भैया निकल रहे हैं!`,
+      'mr-IN': `सगळे सामान तपासून ताजे पॅक केले आहे, २ मिनिटांत ${partnerFirst} भाऊ निघत आहेत!`,
+      'bn-IN': `সব জিনিস ভালো করে দেখে টাটকা প্যাক করে দিয়েছি, ২ মিনিটেই ${partnerFirst} দাদা বেরোচ্ছেন!`,
     };
     const msg = byLang[language] ?? byLang['hi-Latn'];
     return {
@@ -157,11 +157,11 @@ export function buildDukandarNotification(params: {
 
   if (stage === 'walking') {
     const byLang: Record<AppLanguage, string> = {
-      'en-IN': `${partnerFirst} has left ${storeName} with your ${itemsText} and will reach your gate in ${etaLow}-${etaHigh} minutes.`,
-      'hi-Latn': `${partnerFirst} bhaiya aapka saman lekar nikal chuke hain, ${etaLow}-${etaHigh} minute mein gate par pahunch jayenge.`,
-      'hi-IN': `${partnerFirst} भैया आपका सामान लेकर निकल चुके हैं, ${etaLow}-${etaHigh} मिनट में गेट पर पहुँच जाएंगे।`,
-      'mr-IN': `${partnerFirst} भाऊ तुमचे सामान घेऊन निघाले आहेत, ${etaLow}-${etaHigh} मिनिटांत गेटवर पोहोचतील.`,
-      'bn-IN': `${partnerFirst} দাদা আপনার জিনিসপত্র নিয়ে বেরিয়ে পড়েছেন, ${etaLow}-${etaHigh} মিনিটেই গেটে পৌঁছে যাবেন।`,
+      'en-IN': `${partnerFirst} has left ${storeName} with your ${itemsText} and will reach your gate in ${etaLow}-${etaHigh} minutes!`,
+      'hi-Latn': `${partnerFirst} bhaiya aapka saman lekar nikal chuke hain, ${etaLow}-${etaHigh} minute mein gate par pahunch jayenge!`,
+      'hi-IN': `${partnerFirst} भैया आपका सामान लेकर निकल चुके हैं, ${etaLow}-${etaHigh} मिनट में गेट पर पहुँच जाएंगे!`,
+      'mr-IN': `${partnerFirst} भाऊ तुमचे सामान घेऊन निघाले आहेत, ${etaLow}-${etaHigh} मिनिटांत गेटवर पोहोचतील!`,
+      'bn-IN': `${partnerFirst} দাদা আপনার জিনিসপত্র নিয়ে বেরিয়ে পড়েছেন, ${etaLow}-${etaHigh} মিনিটেই গেটে পৌঁছে যাবেন!`,
     };
     const msg = byLang[language] ?? byLang['hi-Latn'];
     return {

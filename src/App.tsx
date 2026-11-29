@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { AudioWaveform, CheckCircle2, Info, Store, X } from 'lucide-react';
 import { AIEngineModal } from './components/AIEngineModal';
 import { CustomerView } from './components/CustomerView';
+import { DukandarPanel } from './components/DukandarPanel';
 import { EconomicsView } from './components/EconomicsView';
 import { Footer } from './components/Footer';
 import { InfoHubView } from './components/InfoHubView';
@@ -184,6 +185,7 @@ function PadosiMartShell() {
             <CustomerView />
           ))}
         {activeTab === 'orders' && <OrderHistoryView />}
+        {activeTab === 'dukandar' && <DukandarPanel />}
         {activeTab === 'merchant' && <MerchantView />}
         {activeTab === 'economics' && <EconomicsView />}
         {isInfoHub && <InfoHubView />}

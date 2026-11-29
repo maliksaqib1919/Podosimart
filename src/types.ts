@@ -179,6 +179,9 @@ export interface Order {
   cancelledAt?: string;
   cancelReason?: string;
   cancelledWithinUndoWindow?: boolean;
+  supabaseOrderId?: string;
+  dukandarMessage?: string;
+  orderLanguage?: AppLanguage;
 }
 
 export interface KhataCustomer {
@@ -200,6 +203,7 @@ export type AssistantVoiceName = 'Kore' | 'Aoede' | 'Puck' | 'Zephyr' | 'Charon'
 export type ActiveTab =
   | 'customer'
   | 'orders'
+  | 'dukandar'
   | 'merchant'
   | 'economics'
   | 'settings'

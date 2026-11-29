@@ -39,6 +39,19 @@ import {
   playSoftDukandarChime,
   speakIncomingOrderHinglish,
 } from '../utils/audio';
+import { buildOrderDukandarNotification } from '../utils/dukandarNotifications';
+import {
+  clearActiveSupabaseOrderId,
+  createSupabaseOrder,
+  fetchSupabaseOrderById,
+  getActiveSupabaseOrderId,
+  isSupabaseConfigured,
+  mapLanguageToSupabaseLabel,
+  mapSupabaseStatusToStep,
+  supabaseRowToLocalOrder,
+  type SupabaseOrderRow,
+} from '../utils/supabaseClient';
+import { useLanguage } from './LanguageContext';
 
 const STORAGE_KEYS = {
   stores: 'padosimart_v1_stores',
@@ -51,6 +64,7 @@ const STORAGE_KEYS = {
   settings: 'padosimart_v1_settings',
   trust: 'padosimart_v1_trust',
   reviewResponses: 'padosimart_v1_review_responses',
+  trackingOrderId: 'padosimart_v1_tracking_order_id',
 } as const;
 
 function hydrateStores(raw: KiranaStore[] | null | undefined): KiranaStore[] {
@@ -219,6 +233,7 @@ interface StoreContextValue {
     reason: string,
   ) => { newScore: number; cancellations: number; highRisk: boolean } | null;
   advanceSplitStatus: (orderId: string, storeId: StoreId, nextStatus: OrderStepStatus) => void;
+  syncOrderFromSupabase: (row: SupabaseOrderRow) => Order;
   submitOrderFeedback: (orderId: string, rating: number, comment: string) => void;
   respondToReview: (orderId: string, status: 'thanked' | 'resolved') => void;
 
@@ -230,16 +245,38 @@ interface StoreContextValue {
 const StoreContext = createContext<StoreContextValue | null>(null);
 
 export function StoreProvider({ children }: { children: React.ReactNode }) {
+  const { language } = useLanguage();
   const [activeTabState, setActiveTabState] = useState<ActiveTab>('customer');
   const [focusedOrderId, setFocusedOrderId] = useState<string | null>(null);
-  const [trackingOrderId, setTrackingOrderId] = useState<string | null>(null);
+  const [trackingOrderIdState, setTrackingOrderIdState] = useState<string | null>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.trackingOrderId);
+      return saved && saved.trim() ? saved.trim() : null;
+    } catch {
+      return null;
+    }
+  });
+
+  const setTrackingOrderId = useCallback((orderId: string | null) => {
+    setTrackingOrderIdState(orderId);
+    try {
+      if (orderId) {
+        localStorage.setItem(STORAGE_KEYS.trackingOrderId, orderId);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.trackingOrderId);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+  const trackingOrderId = trackingOrderIdState;
 
   const setActiveTab = useCallback((tab: ActiveTab) => {
     setActiveTabState(tab);
     if (tab !== 'customer') {
       setTrackingOrderId(null);
     }
-  }, []);
+  }, [setTrackingOrderId]);
   const activeTab = activeTabState;
   const [stores, setStores] = useState<KiranaStore[]>(() =>
     hydrateStores(loadJSON<KiranaStore[] | null>(STORAGE_KEYS.stores, null)),
@@ -364,6 +401,59 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     fetchServerAIStatus().then(setServerAIStatus);
+  }, []);
+
+  const syncOrderFromSupabase = useCallback(
+    (row: SupabaseOrderRow): Order => {
+      const nextStep = mapSupabaseStatusToStep(row.status);
+      let resolvedOrder: Order = supabaseRowToLocalOrder(row, stores);
+
+      setOrders((prev) => {
+        const matchIdx = prev.findIndex((o) => o.supabaseOrderId === row.id);
+        let nextList: Order[];
+        if (matchIdx >= 0) {
+          const existing = prev[matchIdx];
+          const updated: Order = {
+            ...existing,
+            supabaseOrderId: row.id,
+            dukandarMessage: row.dukandar_message || existing.dukandarMessage,
+            splits: existing.splits.map((s) => ({ ...s, status: nextStep })),
+          };
+          resolvedOrder = updated;
+          nextList = [...prev];
+          nextList[matchIdx] = updated;
+        } else {
+          nextList = [resolvedOrder, ...prev];
+        }
+        saveJSON(STORAGE_KEYS.orders, nextList);
+        return nextList;
+      });
+
+      return resolvedOrder;
+    },
+    [stores],
+  );
+
+  // Hydrate active order from Supabase on page refresh using saved localStorage order_id
+  useEffect(() => {
+    const activeSupabaseId = getActiveSupabaseOrderId();
+    if (!activeSupabaseId || !isSupabaseConfigured) return;
+
+    let cancelled = false;
+    void fetchSupabaseOrderById(activeSupabaseId).then((row) => {
+      if (cancelled || !row) return;
+      const hydrated = syncOrderFromSupabase(row);
+      setFocusedOrderId((curr) => curr ?? hydrated.id);
+      if (trackingOrderIdState) {
+        setTrackingOrderId(hydrated.id);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // Run once on initial boot to rehydrate active cloud order
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Persist to localStorage
@@ -833,7 +923,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         verificationMethod: options?.verificationMethod ?? 'Standard Checkout',
         isVerifiedOrder: Boolean(options?.isVerifiedOrder),
         voicePinUsed: options?.voicePinUsed,
+        orderLanguage: language,
       };
+
+      const initialNotice = buildOrderDukandarNotification(newOrder, 'placed', language);
+      newOrder.dukandarMessage = initialNotice.message;
 
       lastAnnouncedOrderIdRef.current = newOrder.id;
       setOrders((prev) => {
@@ -841,6 +935,45 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         saveJSON(STORAGE_KEYS.orders, next);
         return next;
       });
+
+      // Persist real order row into Supabase cloud database (`orders` table) & save active order_id in localStorage
+      if (isSupabaseConfigured) {
+        const cloudItems = splits.flatMap((s) =>
+          s.items.map((item) => ({
+            productId: item.productId,
+            name: item.name,
+            packSize: item.packSize,
+            quantity: item.quantity,
+            unitPrice: item.unitPrice,
+            lineTotal: item.lineTotal,
+          })),
+        );
+        const combinedStoreName = splits.map((s) => s.storeName).join(' + ');
+
+        void createSupabaseOrder({
+          customer_name: newOrder.customerName,
+          store_name: combinedStoreName,
+          items: cloudItems,
+          total_amount: newOrder.totalAmount,
+          language: mapLanguageToSupabaseLabel(language),
+          dukandar_message: initialNotice.message,
+        }).then((inserted) => {
+          if (!inserted) return;
+          setOrders((prev) => {
+            const next = prev.map((o) =>
+              o.id === newOrder.id
+                ? {
+                    ...o,
+                    supabaseOrderId: inserted.id,
+                    dukandarMessage: inserted.dukandar_message || o.dukandarMessage,
+                  }
+                : o,
+            );
+            saveJSON(STORAGE_KEYS.orders, next);
+            return next;
+          });
+        });
+      }
 
       // Broadcast immediate in-window event so Merchant Dashboard / listeners react without delay
       try {
@@ -926,6 +1059,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       settings.speechLang,
       settings.soundEffectsEnabled,
       settings.assistantVoice,
+      language,
     ],
   );
 
@@ -1264,13 +1398,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setSettings(DEFAULT_SETTINGS);
     setLatestOrderPing(null);
     setUnacknowledgedOrderIds([]);
+    setTrackingOrderId(null);
+    clearActiveSupabaseOrderId();
     Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
     showToast(
       'Demo data reset',
       'Kirana stores, ₹499 partner subscriptions, stock, Trust Scores & Smart Khata restored.',
       'slate',
     );
-  }, [showToast]);
+  }, [setTrackingOrderId, showToast]);
 
   const value: StoreContextValue = {
     activeTab,
@@ -1322,6 +1458,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     undoOrder,
     cancelOrderWithPenalty,
     advanceSplitStatus,
+    syncOrderFromSupabase,
     submitOrderFeedback,
     respondToReview,
     markKhataPaid,

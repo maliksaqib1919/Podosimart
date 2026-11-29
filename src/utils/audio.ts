@@ -1226,6 +1226,94 @@ export async function speakNaturalMerchantAlert(
   });
 }
 
+export function formatCloudOrderDukandarVoiceAlert(
+  order: {
+    storeName: string;
+    customerName: string;
+    items: Array<{ name: string; quantity: number }>;
+    totalAmount: number;
+  },
+  language: AppLanguage = 'hi-Latn',
+): string {
+  const joiner =
+    language === 'en-IN'
+      ? ', and '
+      : language === 'hi-IN'
+        ? ', और '
+        : language === 'bn-IN'
+          ? ', এবং '
+          : language === 'mr-IN'
+            ? ', आणि '
+            : ', aur ';
+
+  const items = order.items ?? [];
+  const formattedItems =
+    items.length === 0
+      ? language === 'en-IN'
+        ? 'groceries'
+        : 'kirana saman'
+      : items.length === 1
+        ? `${items[0].quantity} ${items[0].name}`
+        : `${items
+            .slice(0, -1)
+            .map((i) => `${i.quantity} ${i.name}`)
+            .join(', ')}${joiner}${items[items.length - 1].quantity} ${items[items.length - 1].name}`;
+
+  switch (language) {
+    case 'en-IN':
+      return `Namaste! New order at ${order.storeName} from ${order.customerName}. ${formattedItems}, total ${order.totalAmount} rupees. Please pack it soon!`;
+    case 'hi-IN':
+      return `नमस्ते! ${order.storeName} पर ${order.customerName} का नया ऑर्डर आया है। ${formattedItems}, कुल ${order.totalAmount} रुपये। कृपया जल्दी पैक करें!`;
+    case 'bn-IN':
+      return `নমস্কার! ${order.storeName}-এ ${order.customerName}-এর নতুন অর্ডার এসেছে। ${formattedItems}, মোট ${order.totalAmount} টাকা। অনুগ্রহ করে দ্রুত প্যাক করুন!`;
+    case 'mr-IN':
+      return `नमस्कार! ${order.storeName} वर ${order.customerName} ची नवीन ऑर्डर आली आहे. ${formattedItems}, एकूण ${order.totalAmount} रुपये. कृपया लवकर पॅक करा!`;
+    case 'hi-Latn':
+    default:
+      return `Namaste! ${order.storeName} par ${order.customerName} ka naya order aaya hai. ${formattedItems}, kul ${order.totalAmount} rupaye. Kripya jaldi pack karein!`;
+  }
+}
+
+export async function speakDukandarCloudOrderAlert(
+  order: {
+    storeName: string;
+    customerName: string;
+    items: Array<{ name: string; quantity: number }>;
+    totalAmount: number;
+  },
+  language: AppLanguage = 'hi-Latn',
+  options?: {
+    voiceName?: AssistantVoiceName;
+    skipChime?: boolean;
+    onEngineStart?: (engine: 'gemini-tts' | 'speech-synthesis') => void;
+    onComplete?: () => void;
+  },
+): Promise<{ played: boolean; engine: 'gemini-tts' | 'speech-synthesis'; error?: string }> {
+  if (typeof window === 'undefined') {
+    options?.onComplete?.();
+    return { played: false, engine: 'speech-synthesis' };
+  }
+
+  stopHumanSpeech();
+
+  if (!options?.skipChime) {
+    await playSoftShopBellDingDong();
+  }
+
+  const text = formatCloudOrderDukandarVoiceAlert(order, language);
+  const speechLang = appLanguageToSpeechLang(language);
+  const voiceName = options?.voiceName ?? 'Kore';
+
+  return playHumanSpeech(text, {
+    voiceName,
+    lang: speechLang,
+    appLanguage: language,
+    preferPreviewTts: true,
+    onEngineStart: options?.onEngineStart,
+    onComplete: options?.onComplete,
+  });
+}
+
 export function speakIncomingOrderHinglish(
   order: Order,
   split: ShopSplitOrder,
