@@ -1,4 +1,69 @@
-# PadosiMart — Zero-Inventory Quick Commerce & Kirana SaaS
+## 🛒 PadosiMart — Voice-First Hyperlocal Grocery Web App
+
+🏆 **3rd Place (Second Runner-up) out of 850+ participants** at the *Code to Cart: AI × E-commerce Hackathon* (KartAI × CodeXcelerate).
+
+🔗 **Live Demo:** [padosimart.vercel.app](https://padosimart.vercel.app)
+
+---
+
+## 💡 The Problem
+Most quick-commerce apps are built for users who are comfortable typing and navigating in English. This leaves out elderly users and local families who prefer ordering daily essentials from their neighbourhood kirana store.
+
+## ✨ What PadosiMart Does
+PadosiMart connects local kirana stores within a **500m radius** to nearby customers through a simple, voice-first ordering flow and a live shopkeeper panel.
+
+- **🎙️ Multilingual Voice Ordering:** Powered by **Gemini 2.5 Flash** (Meera, Nayan, and Vikram personas), customers can speak naturally in **Hindi, Hinglish, Marathi, or Bengali** to add items and quantities directly to their cart.
+- **🔐 4-Digit Voice PIN:** Prevents accidental orders by verifying a spoken 4-digit PIN before checkout.
+- **🏪 Live Dukandar Mode:** Real-time shopkeeper dashboard synced via **Supabase PostgreSQL (Realtime + 2.5s polling fallback)**. Orders placed on a phone pop up on the shopkeeper's screen within seconds, with one-tap status updates (*Packing*, *Out for Delivery*, *Delivered*) and humanized customer messages.
+- **🗺️ Zero-Cost Hyperlocal Maps:** Uses open-source **Leaflet + OSRM** for store discovery and delivery routing without paid Maps API costs.
+
+---
+
+## 🛠️ Tech Stack
+- **Frontend:** React, Vite
+- **Voice AI:** Google Gemini 2.5 Flash
+- **Backend & Realtime Sync:** Supabase (PostgreSQL, Realtime)
+- **Maps & Routing:** Leaflet, OSRM
+- **Deployment:** Vercel
+
+---
+
+## 👥 Team PadosiMart
+Built in 48 hours for Code to Cart 2026.
+
+ PadosiMart — Zero-Inventory Quick Commerce & Kiran# 🛒 PadosiMart — Voice-First Hyperlocal Grocery Web App
+
+🏆 **3rd Place (Second Runner-up) out of 850+ participants** at the *Code to Cart: AI × E-commerce Hackathon* (KartAI × CodeXcelerate).
+
+🔗 **Live Demo:** [padosimart.vercel.app](https://padosimart.vercel.app)
+
+---
+
+## 💡 The Problem
+Most quick-commerce apps are built for users who are comfortable typing and navigating in English. This leaves out elderly users and local families who prefer ordering daily essentials from their neighbourhood kirana store.
+
+## ✨ What PadosiMart Does
+PadosiMart connects local kirana stores within a **500m radius** to nearby customers through a simple, voice-first ordering flow and a live shopkeeper panel.
+
+- **🎙️ Multilingual Voice Ordering:** Powered by **Gemini 2.5 Flash** (Meera, Nayan, and Vikram personas), customers can speak naturally in **Hindi, Hinglish, Marathi, or Bengali** to add items and quantities directly to their cart.
+- **🔐 4-Digit Voice PIN:** Prevents accidental orders by verifying a spoken 4-digit PIN before checkout.
+- **🏪 Live Dukandar Mode:** Real-time shopkeeper dashboard synced via **Supabase PostgreSQL (Realtime + 2.5s polling fallback)**. Orders placed on a phone pop up on the shopkeeper's screen within seconds, with one-tap status updates (*Packing*, *Out for Delivery*, *Delivered*) and humanized customer messages.
+- **🗺️ Zero-Cost Hyperlocal Maps:** Uses open-source **Leaflet + OSRM** for store discovery and delivery routing without paid Maps API costs.
+
+---
+
+## 🛠️ Tech Stack
+- **Frontend:** React, Vite
+- **Voice AI:** Google Gemini 2.5 Flash
+- **Backend & Realtime Sync:** Supabase (PostgreSQL, Realtime)
+- **Maps & Routing:** Leaflet, OSRM
+- **Deployment:** Vercel
+
+---
+
+## 👥 Team PadosiMart
+Built in 48 hours for Code to Cart 2026.
+a SaaS
 
 **AI-powered 500m walk-delivery quick commerce for Tier-2 and Tier-3 neighborhoods in India.**
 
